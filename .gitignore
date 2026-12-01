@@ -7,3 +7,7 @@ node_modules/
 dist/
 *.onnx
 *.pt
+# test set: labels.json is tracked (hand-made, small); screenshots and embeddings are not
+testset/images/
+testset/emb/
+testset/*.tmp

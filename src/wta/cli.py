@@ -84,6 +84,16 @@ def cmd_identify(a):
     print(f"\nannotated image: {out}")
 
 
+def cmd_label(a):
+    import uvicorn
+
+    from .labeler.server import DEFAULT_DIR, create_app
+
+    root = Path(a.dir) if a.dir else DEFAULT_DIR
+    print(f"labels: {root / 'labels.json'}\nopen http://{a.host}:{a.port}")
+    uvicorn.run(create_app(root), host=a.host, port=a.port, log_level="warning")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="wta", description="Who's That Actor?")
     sub = p.add_subparsers(required=True)
@@ -108,6 +118,12 @@ def main(argv=None):
     i.add_argument("--det-size", type=int, default=640)
     i.add_argument("--out", help="where to save the annotated image")
     i.set_defaults(fn=cmd_identify)
+
+    lb = sub.add_parser("label", help="run the test-set labeling tool (local web page)")
+    lb.add_argument("--dir", help="test-set folder (default: testset/)")
+    lb.add_argument("--host", default="127.0.0.1")
+    lb.add_argument("--port", type=int, default=8770)
+    lb.set_defaults(fn=cmd_label)
 
     a = p.parse_args(argv)
     a.fn(a)

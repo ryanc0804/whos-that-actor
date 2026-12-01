@@ -208,10 +208,13 @@ def build_template(photo_idx, emb, det, size, min_det=0.6, min_size=40, outlier_
         ref = _normalize(np.mean([emb[photo_idx == p][np.argmax(size[photo_idx == p])] for p in photos], axis=0))
     chosen = np.stack([emb[photo_idx == p][np.argmax(emb[photo_idx == p] @ ref)] for p in photos])
 
+    # Compare each photo with the mean of the *other* kept photos. Including the photo in
+    # its own mean props it up: with 5 photos a wrong person still scores ~0.33. With fewer
+    # than 3 photos there is no majority to side with, so keep them all.
     keep = np.ones(len(chosen), bool)
-    for _ in range(2):
-        m = _normalize(chosen[keep].mean(axis=0))
-        sims = chosen @ m
+    for _ in range(2 if len(chosen) >= 3 else 0):
+        others = chosen[keep].sum(axis=0)[None, :] - chosen * keep[:, None]
+        sims = np.einsum("ij,ij->i", chosen, others) / np.maximum(np.linalg.norm(others, axis=1), 1e-8)
         new_keep = sims >= outlier_sim
         if new_keep.sum() == 0:
             new_keep = sims == sims.max()

@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "labeler",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": ["run", "wta", "label", "--port", "8770"],
+      "port": 8770
+    },
+    {
+      "name": "labeler-dev",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": ["run", "wta", "label", "--dir", "data/testset-dev", "--port", "8771"],
+      "port": 8771
+    }
+  ]
+}
