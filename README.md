@@ -8,6 +8,7 @@ and what else they've been in.
 ```bash
 uv sync                      # Python 3.12 env + deps (InsightFace, onnxruntime, OpenCV)
 uv sync --extra gpu          # instead, on an NVIDIA machine: adds CUDA + cuDNN wheels (~1.5 GB)
+uv sync --extra gpu --extra train   # also PyTorch (CUDA 13), only to train the scene classifier
 cp .env.example .env         # then paste your TMDb API Read Access Token into .env
 ```
 
@@ -28,6 +29,9 @@ uv run wta identify screenshot.png         # likely show + top-5 actors per face
 uv run wta identify screenshot.png --no-shows             # faces only (no show inference / re-ranking)
 uv run wta identify screenshot.png --show "The Bear"      # restrict to one cast (upper bound)
 uv run wta label                           # test-set labeling tool -> http://127.0.0.1:8770
+uv run wta scene-data                      # scene-classifier frames from TMDb (200 shows + 30 unseen; resumable)
+uv run wta scene-train                     # train + evaluate + export data/scene/model/model.onnx (train extra)
+uv run wta scene screenshot.png            # top-5 shows from the whole frame (ONNX; no torch needed)
 uv run pytest
 ```
 
@@ -63,6 +67,7 @@ aren't biased toward the model's answers.
 | `src/wta/gallery.py` | gallery build: select → fetch → photos → embed → assemble (cleaned templates) |
 | `src/wta/match.py` | cosine matching, top-k, unknown threshold, cast restriction |
 | `src/wta/shows.py` | show inference from all faces' candidates + shared credits; cast re-ranking |
+| `src/wta/scene/` | scene → show classifier: TMDb dataset (`data.py`), training (`train.py`), ONNX inference (`infer.py`) |
 | `src/wta/labeler/` | test-set labeling tool (FastAPI + one static page) |
 | `src/wta/cli.py` | `wta` command |
 | `data/` (gitignored) | TMDb cache, photos, embeddings, gallery |
@@ -77,7 +82,27 @@ aren't biased toward the model's answers.
       are named correctly. The miss is a 27 px face (probably Jamie Foxx, who isn't in the gallery)
       and is correctly flagged unknown.
 - [ ] Test set: ~200–300 labeled faces from 10–15 shows (labeling tool done, labels not yet)
-- [ ] 3. Scene → show classifier (PyTorch, ImageNet backbone; train on GPU PC)
+- [x] 3. Scene → show classifier (`wta scene-data`, `scene-train`, `scene`). Data: 200 most-voted
+      English live-action shows (+30 next-ranked held out as "unseen"), up to 60 episodes × 4 TMDb
+      stills + 80 text-free backdrops each: 33,089 frames; split by episode (70/15/15) so no episode
+      is on both sides, near-duplicate test frames dropped (dHash). Faces are greyed out in training
+      and inference so the classifier uses sets, lighting, grading and costumes, and stays separate
+      evidence from the face matcher. Fine-tuned end to end, CutMix/MixUp, temperature-calibrated
+      on val, exported to ONNX (inference needs no torch: 19 ms/frame GPU, 110 ms CPU).
+      Test set (3,428 frames, 200 shows; chance 0.5%):
+
+      | backbone (torchvision) | top-1 | top-5 | per-show top-1 | ≥50% confident (acc) | unseen ≥50% |
+      |---|---|---|---|---|---|
+      | ConvNeXt-T, ImageNet | 31.0% | 50.0% | 28.7% | 16% (79%) | 3.6% |
+      | + stochastic depth, CutMix/MixUp, wider crops | 32.4% | 54.2% | 30.0% | 18% (81%) | 4.1% |
+      | **RegNetY-16GF, SWAG→ImageNet** (default) | **46.3%** | **68.3%** | **43.8%** | 37% (79%) | 9.2% |
+
+      Pretraining data mattered far more than regularization. The most confused pairs are shows
+      that share sets, crews or a look: True Blood→Vampire Diaries, Better Call Saul→Breaking Bad,
+      The Originals→Vampire Diaries/Legacies, Flash→Supergirl. On shows it never saw, the top
+      probability is lower (0.26 vs 0.45; AUROC 0.70) but 9% still get a ≥50% guess, so step 5
+      must mix its output with the face evidence rather than trust it outright. Not done yet:
+      the face-masking ablation (`--no-mask`) and accuracy on real screenshots (test set).
 - [x] 4. Show inference from multiple faces (`shows.py`; model in its docstring). Each face's
       match scores become a distribution over actors; each title is scored by how well its cast
       (weighted by episode share) explains every face at once, then each face is re-ranked by

@@ -9,6 +9,10 @@ import warnings
 from pathlib import Path
 
 warnings.filterwarnings("ignore", category=FutureWarning)
+# Windows consoles/redirects default to cp1252; some libraries (torch.onnx) print emoji
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 
 
 def cmd_gallery(a):
@@ -110,6 +114,41 @@ def cmd_label(a):
     uvicorn.run(create_app(root), host=a.host, port=a.port, log_level="warning")
 
 
+def cmd_scene_data(a):
+    from .scene.data import build
+
+    print(json.dumps(build(n_train=a.shows, n_unseen=a.unseen, max_episodes=a.episodes,
+                           max_backdrops=a.backdrops), indent=2))
+
+
+def cmd_scene_train(a):
+    from .scene.train import train
+
+    from .scene.train import MODEL_DIR
+
+    m = train(arch=a.arch, epochs=a.epochs, batch=a.batch, lr=a.lr, mask=not a.no_mask, drop_path=a.drop_path,
+              mix=a.mix, min_scale=a.min_scale, workers=a.workers, out_dir=Path(a.out) if a.out else MODEL_DIR)
+    print(json.dumps({k: m[k] for k in ("arch", "mask_faces", "temperature", "val", "test", "unseen")}, indent=2))
+
+
+def cmd_scene_export(a):
+    from .scene.train import MODEL_DIR, export_dir
+
+    export_dir(Path(a.dir) if a.dir else MODEL_DIR)
+
+
+def cmd_scene(a):
+    from .faces import FaceEngine, read_image
+    from .scene.infer import SceneClassifier
+
+    img = read_image(a.image)
+    clf = SceneClassifier()
+    boxes = [f.bbox.tolist() for f in FaceEngine().faces(img)] if clf.mask else None
+    for s in clf.top_k(clf.probs(img, boxes), a.k):
+        year = f" ({s.year})" if s.year else ""
+        print(f"{s.prob:6.1%}  {s.name}{year}  [{s.key}]")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="wta", description="Who's That Actor?")
     sub = p.add_subparsers(required=True)
@@ -142,6 +181,36 @@ def main(argv=None):
     lb.add_argument("--host", default="127.0.0.1")
     lb.add_argument("--port", type=int, default=8770)
     lb.set_defaults(fn=cmd_label)
+
+    sd = sub.add_parser("scene-data", help="download the scene-classifier dataset from TMDb (resumable)")
+    sd.add_argument("--shows", type=int, default=200, help="shows the classifier learns")
+    sd.add_argument("--unseen", type=int, default=30, help="next-ranked shows held out entirely")
+    sd.add_argument("--episodes", type=int, default=60, help="max episodes sampled per show")
+    sd.add_argument("--backdrops", type=int, default=80, help="max text-free backdrops per show")
+    sd.set_defaults(fn=cmd_scene_data)
+
+    st = sub.add_parser("scene-train", help="train + evaluate the scene classifier, export ONNX (train extra)")
+    st.add_argument("--arch", default="convnext_tiny",
+                    choices=["convnext_tiny", "resnet50", "efficientnet_v2_s", "regnet_y_16gf"])
+    st.add_argument("--epochs", type=int, default=15)
+    st.add_argument("--batch", type=int, default=48)
+    st.add_argument("--lr", type=float, default=1e-4)
+    st.add_argument("--no-mask", action="store_true", help="don't grey out faces (ablation)")
+    st.add_argument("--drop-path", type=float, default=0.0, help="stochastic depth (ConvNeXt/EfficientNet)")
+    st.add_argument("--mix", type=float, default=0.0, help="probability of CutMix/MixUp per batch")
+    st.add_argument("--min-scale", type=float, default=0.45, help="smallest random crop (fraction of frame)")
+    st.add_argument("--out", help="output folder (default data/scene/model)")
+    st.add_argument("--workers", type=int, default=6)
+    st.set_defaults(fn=cmd_scene_train)
+
+    se = sub.add_parser("scene-export", help="re-export model.onnx from a run's best.pt (train extra)")
+    se.add_argument("--dir", help="run folder (default data/scene/model)")
+    se.set_defaults(fn=cmd_scene_export)
+
+    sc = sub.add_parser("scene", help="guess the show from the whole frame (scene classifier)")
+    sc.add_argument("image")
+    sc.add_argument("-k", type=int, default=5)
+    sc.set_defaults(fn=cmd_scene)
 
     a = p.parse_args(argv)
     a.fn(a)

@@ -21,6 +21,9 @@ dependencies = [
 [project.optional-dependencies]
 # `uv sync --extra gpu` on an NVIDIA machine: CUDA + cuDNN as pip wheels (~1.5 GB), no system CUDA needed
 gpu = ["onnxruntime-gpu[cuda,cudnn]>=1.21; sys_platform != 'darwin'"]
+# `uv sync --extra gpu --extra train`: PyTorch to train the scene classifier (CUDA 13 build on
+# Windows/Linux). Inference runs the exported ONNX model, so the app doesn't need torch.
+train = ["torch>=2.14", "torchvision>=0.29", "onnxscript>=0.5"]
 
 [project.scripts]
 wta = "wta.cli:main"
@@ -38,6 +41,15 @@ required-environments = [
     "sys_platform == 'win32' and platform_machine == 'AMD64'",
     "sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu130", marker = "sys_platform != 'darwin'" }]
+torchvision = [{ index = "pytorch-cu130", marker = "sys_platform != 'darwin'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
 
 [tool.uv.extra-build-dependencies]
 # insightface's setup.py imports numpy/Cython but doesn't declare them
