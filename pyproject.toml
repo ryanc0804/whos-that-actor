@@ -6,7 +6,8 @@ authors = [{ name = "Ryan Cannon" }]
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "insightface>=0.7.3",
-    "onnxruntime>=1.20",
+    # GPU build of onnxruntime; runs on CPU when CUDA isn't there. macOS keeps insightface's onnxruntime.
+    "onnxruntime-gpu>=1.21; sys_platform != 'darwin'",
     "opencv-python-headless>=4.10",
     "numpy>=1.26,<3",
     "requests>=2.32",
@@ -17,12 +18,26 @@ dependencies = [
     "python-multipart>=0.0.34",
 ]
 
+[project.optional-dependencies]
+# `uv sync --extra gpu` on an NVIDIA machine: CUDA + cuDNN as pip wheels (~1.5 GB), no system CUDA needed
+gpu = ["onnxruntime-gpu[cuda,cudnn]>=1.21; sys_platform != 'darwin'"]
+
 [project.scripts]
 wta = "wta.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.uv]
+# insightface depends on (CPU) onnxruntime, which installs the same module as onnxruntime-gpu.
+# Keep it only on macOS, where there's no GPU build.
+override-dependencies = ["onnxruntime; sys_platform == 'darwin'"]
+# some nvidia-* releases ship Linux wheels only; make the resolver pick ones Windows can install
+required-environments = [
+    "sys_platform == 'win32' and platform_machine == 'AMD64'",
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
 
 [tool.uv.extra-build-dependencies]
 # insightface's setup.py imports numpy/Cython but doesn't declare them

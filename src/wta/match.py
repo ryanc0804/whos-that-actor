@@ -18,6 +18,7 @@ class Match:
     name: str
     score: float  # cosine similarity
     profile_path: str | None = None
+    prob: float | None = None  # posterior after show inference (shows.infer_shows), else None
 
 
 @dataclass
@@ -27,6 +28,8 @@ class FaceResult:
     size: float
     matches: list[Match] = field(default_factory=list)
     unknown: bool = False
+    scores: np.ndarray | None = field(default=None, repr=False)  # cosine to every gallery actor
+    p_out: float | None = None  # P(not in gallery) after show inference
 
 
 class Gallery:
@@ -60,12 +63,12 @@ class Gallery:
             return []
         sub = scores[rows]
         order = rows[np.argsort(-sub)[:k]]
-        out = []
-        for r in order:
-            pid = int(self.ids[r])
-            p = self.people.get(str(pid), {})
-            out.append(Match(pid, p.get("name", str(pid)), float(scores[r]), p.get("profile_path")))
-        return out
+        return [self.match_for(int(r), scores) for r in order]
+
+    def match_for(self, row: int, scores: np.ndarray, prob: float | None = None) -> Match:
+        pid = int(self.ids[row])
+        p = self.people.get(str(pid), {})
+        return Match(pid, p.get("name", str(pid)), float(scores[row]), p.get("profile_path"), prob)
 
     def rows_for(self, person_ids) -> np.ndarray:
         return np.array(sorted(self.row[i] for i in person_ids if i in self.row), dtype=np.int64)
@@ -77,10 +80,11 @@ def identify(img_bgr, engine, gallery: Gallery, k: int = 5, threshold: float = D
     for f in engine.faces(img_bgr):
         if f.size < min_size:
             continue
-        matches = gallery.top_k(gallery.scores(f.embedding, mode), k, restrict)
+        scores = gallery.scores(f.embedding, mode)
+        matches = gallery.top_k(scores, k, restrict)
         results.append(FaceResult(
             bbox=[round(float(v), 1) for v in f.bbox], det_score=round(f.det_score, 3),
             size=round(f.size, 1), matches=matches,
-            unknown=not matches or matches[0].score < threshold,
+            unknown=not matches or matches[0].score < threshold, scores=scores,
         ))
     return results

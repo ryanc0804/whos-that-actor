@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,11 +26,29 @@ class Face:
         return float(min(x2 - x1, y2 - y1))
 
 
+def _cuda_libs_present() -> bool:
+    """CUDA runtime available: the nvidia-* pip wheels (`uv sync --extra gpu`) or a system CUDA install."""
+    import importlib.util
+
+    return importlib.util.find_spec("nvidia") is not None or bool(os.environ.get("CUDA_PATH"))
+
+
 def _providers() -> list[str]:
+    """ONNX Runtime providers to use. Set WTA_DEVICE=cpu to force CPU."""
     import onnxruntime as ort
 
-    available = ort.get_available_providers()
-    return [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider") if p in available]
+    cpu = ["CPUExecutionProvider"]
+    if os.environ.get("WTA_DEVICE", "").lower() == "cpu":
+        return cpu
+    if "CUDAExecutionProvider" not in ort.get_available_providers() or not _cuda_libs_present():
+        return cpu  # onnxruntime-gpu without CUDA: skip the provider instead of logging DLL errors
+    # the pip CUDA/cuDNN wheels aren't on the DLL search path until preloaded
+    if hasattr(ort, "preload_dlls"):
+        try:
+            ort.preload_dlls()
+        except Exception:
+            pass
+    return ["CUDAExecutionProvider", *cpu]
 
 
 class FaceEngine:

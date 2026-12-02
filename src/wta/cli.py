@@ -65,11 +65,27 @@ def cmd_identify(a):
     img = read_image(a.image)
     results = identify(img, engine, gallery, k=a.k, threshold=a.threshold, restrict=restrict, mode=a.mode)
     print(f"{len(results)} face(s) in {a.image}  (gallery: {len(gallery)} actors)")
+
+    inf = None
+    if results and restrict is None and not a.no_shows:
+        from .shows import ShowIndex, infer_shows
+
+        inf = infer_shows(results, ShowIndex(gallery), k=a.k)
+        note = "" if inf.reranked else "  (one face: shown only, matches not re-ranked)"
+        print(f"\nlikely title{note}:")
+        for t in inf.titles[:3]:
+            year = f" ({t.year})" if t.year else ""
+            who = ", ".join(f"face {i}={name}" for i, (_, name) in sorted(t.support.items()))
+            print(f"   {t.prob:6.1%}  {t.title}{year}  [{t.media_type} {t.id}]  {who}")
+        print(f"   {inf.p_other:6.1%}  (none of these / can't tell)")
+
     for i, r in enumerate(results):
         tag = "UNKNOWN? " if r.unknown else ""
-        print(f"\nface {i}  size={r.size:.0f}px det={r.det_score:.2f}  {tag}")
+        out = f"  P(not in gallery)={r.p_out:.2f}" if r.p_out is not None else ""
+        print(f"\nface {i}  size={r.size:.0f}px det={r.det_score:.2f}  {tag}{out}")
         for m in r.matches:
-            print(f"   {m.score:.3f}  {m.name}  (tmdb {m.person_id})")
+            prob = f"  P={m.prob:.2f}" if m.prob is not None else ""
+            print(f"   {m.score:.3f}{prob}  {m.name}  (tmdb {m.person_id})")
 
     out = Path(a.out) if a.out else config.OUTPUTS / (Path(a.image).stem + "_annotated.jpg")
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -115,6 +131,8 @@ def main(argv=None):
     i.add_argument("-k", type=int, default=5)
     i.add_argument("--threshold", type=float, default=0.30)
     i.add_argument("--mode", choices=["mean", "max", "both"], default="mean")
+    i.add_argument("--no-shows", action="store_true",
+                   help="faces only: skip show inference and cast re-ranking")
     i.add_argument("--det-size", type=int, default=640)
     i.add_argument("--out", help="where to save the annotated image")
     i.set_defaults(fn=cmd_identify)
