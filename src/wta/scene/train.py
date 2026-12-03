@@ -233,8 +233,11 @@ def train(arch: str = "convnext_tiny", epochs: int = 15, batch: int = 48, lr: fl
         "worst_classes": per_class[:10],
     }
     (out_dir / "metrics.json").write_text(json.dumps(metrics, indent=1))
+    train_counts = Counter(it["key"] for it in split["train"])
     (out_dir / "classes.json").write_text(json.dumps({
         "keys": [s["key"] for s in classes], "names": names, "years": [s["year"] for s in classes],
+        "popularity": [s.get("popularity") or 0.0 for s in classes],
+        "train_counts": [train_counts[s["key"]] for s in classes],  # class prior for shows.scene_evidence
         "temperature": temp, "input_hw": list(INPUT_HW), "mean": MEAN.tolist(), "std": STD.tolist(),
         "mask_faces": mask, "arch": arch,
     }, indent=1))

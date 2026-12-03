@@ -66,16 +66,31 @@ def cmd_identify(a):
     gallery = Gallery()
     engine = FaceEngine(det_size=a.det_size)
     restrict = _show_rows(gallery, a.show) if a.show else None
+    shows = restrict is None and not a.no_shows
+    clf = None
+    if shows and not a.no_scene:
+        from .scene.infer import MODEL_DIR, SceneClassifier
+
+        if (MODEL_DIR / "model.onnx").exists():
+            clf = SceneClassifier()
+        else:
+            print(f"(no scene classifier at {MODEL_DIR}: faces only)")
     img = read_image(a.image)
     results = identify(img, engine, gallery, k=a.k, threshold=a.threshold, restrict=restrict, mode=a.mode)
     print(f"{len(results)} face(s) in {a.image}  (gallery: {len(gallery)} actors)")
 
     inf = None
-    if results and restrict is None and not a.no_shows:
-        from .shows import ShowIndex, infer_shows
+    if shows and (results or clf):
+        from .shows import ShowIndex, infer_shows, scene_evidence
 
-        inf = infer_shows(results, ShowIndex(gallery), k=a.k)
-        note = "" if inf.reranked else "  (one face: shown only, matches not re-ranked)"
+        index = ShowIndex(gallery, extra_titles=clf.titles() if clf else None)
+        scene = None
+        if clf:
+            probs = clf.probs(img, [r.bbox for r in results])
+            scene = scene_evidence(index, probs, clf.keys, clf.class_prior)
+            print("scene classifier: " + ", ".join(f"{s.name} {s.prob:.0%}" for s in clf.top_k(probs, 3)))
+        inf = infer_shows(results, index, k=a.k, scene=scene)
+        note = "" if inf.reranked or not results else "  (one face, no scene: matches not re-ranked)"
         print(f"\nlikely title{note}:")
         for t in inf.titles[:3]:
             year = f" ({t.year})" if t.year else ""
@@ -149,6 +164,21 @@ def cmd_scene(a):
         print(f"{s.prob:6.1%}  {s.name}{year}  [{s.key}]")
 
 
+def cmd_show_eval(a):
+    from .show_eval import RESULTS, evaluate
+
+    out = evaluate(refresh=a.refresh)
+    print(f"SCENE_ALPHA chosen on val + unseen_tune: {out['alpha']}   (classifier alone, test top-1: "
+          f"{out['classifier_argmax_top1_test']:.1%})")
+    for g, res in out["results"].items():
+        print(f"\n{g}: {out['frames'][g]} frames, title answerable in {out['frames_with_answerable_title'][g]:.0%}")
+        for name, s in res.items():
+            ca = f"{s['confident_acc']:.1%}" if s["confident_acc"] is not None else "-"
+            print(f"  {name:6s} top-1 {s['top1']:6.1%}  top-3 {s['top3']:6.1%}  ≥50% confident {s['confident']:6.1%}"
+                  f" (right {ca})  log-lik {s['loglik']:.2f}")
+    print(f"\nfull results: {RESULTS}")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="wta", description="Who's That Actor?")
     sub = p.add_subparsers(required=True)
@@ -172,6 +202,8 @@ def main(argv=None):
     i.add_argument("--mode", choices=["mean", "max", "both"], default="mean")
     i.add_argument("--no-shows", action="store_true",
                    help="faces only: skip show inference and cast re-ranking")
+    i.add_argument("--no-scene", action="store_true",
+                   help="infer the show from the faces only (skip the scene classifier)")
     i.add_argument("--det-size", type=int, default=640)
     i.add_argument("--out", help="where to save the annotated image")
     i.set_defaults(fn=cmd_identify)
@@ -211,6 +243,10 @@ def main(argv=None):
     sc.add_argument("image")
     sc.add_argument("-k", type=int, default=5)
     sc.set_defaults(fn=cmd_scene)
+
+    ev = sub.add_parser("show-eval", help="evaluate show inference (faces / scene / both) on held-out frames")
+    ev.add_argument("--refresh", action="store_true", help="recompute faces + classifier output (cached)")
+    ev.set_defaults(fn=cmd_show_eval)
 
     a = p.parse_args(argv)
     a.fn(a)

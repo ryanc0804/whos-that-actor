@@ -3,7 +3,7 @@ import json
 import numpy as np
 
 from wta.match import FaceResult, Gallery
-from wta.shows import ShowIndex, infer_shows
+from wta.shows import ShowIndex, infer_shows, scene_evidence
 
 N = 60  # gallery size; ids 1..N, rows 0..N-1
 
@@ -96,6 +96,58 @@ def test_single_face_is_not_reranked(tmp_path):
     inf = infer_shows([face], ShowIndex(g))
     assert not inf.reranked
     assert face.matches[0].person_id == 3 and face.matches[0].prob is None
+
+
+# a 100-show classifier: Show One, a show with no gallery cast (only extra_titles puts it in the
+# index), and 98 shows nobody in the gallery is credited in (not in the index at all)
+SCENE_KEYS = ["tv:1", "tv:99"] + [f"tv:{1000 + i}" for i in range(98)]
+EXTRA = [{"key": "tv:99", "title": "No Gallery Cast", "year": 2020, "popularity": 5.0}]
+
+
+def _scene(top: dict[str, float]) -> np.ndarray:
+    """Classifier output: the given probabilities, the rest spread over the other shows."""
+    p = np.full(len(SCENE_KEYS), (1 - sum(top.values())) / (len(SCENE_KEYS) - len(top)))
+    for k, v in top.items():
+        p[SCENE_KEYS.index(k)] = v
+    return p
+
+
+def test_scene_reranks_a_single_face(tmp_path):
+    g = _gallery(tmp_path, _base_credits())
+    idx = ShowIndex(g, extra_titles=EXTRA)
+    face = _face(g, {3: 0.34, 2: 0.32})  # actor 3 (Movie Five) slightly ahead of actor 2 (Show One)
+    inf = infer_shows([face], idx, scene=scene_evidence(idx, _scene({"tv:1": 0.9}), SCENE_KEYS))
+    assert inf.reranked and inf.scene
+    assert inf.titles[0].key == "tv:1"
+    assert face.matches[0].person_id == 2
+
+
+def test_uninformative_scene_changes_nothing(tmp_path):
+    # the classifier outputting its own training frequencies is no evidence: LR = 1 everywhere
+    g = _gallery(tmp_path, _base_credits())
+    idx = ShowIndex(g, extra_titles=EXTRA)
+    q = np.random.default_rng(1).dirichlet(np.ones(len(SCENE_KEYS)))
+    a = infer_shows([_face(g, {1: 0.7}), _face(g, {2: 0.7})], idx)
+    b = infer_shows([_face(g, {1: 0.7}), _face(g, {2: 0.7})], idx, scene=scene_evidence(idx, q, SCENE_KEYS, q))
+    assert [t.key for t in a.titles] == [t.key for t in b.titles]
+    assert np.allclose([t.prob for t in a.titles], [t.prob for t in b.titles])
+
+
+def test_scene_alone_names_a_show_without_gallery_cast(tmp_path):
+    g = _gallery(tmp_path, _base_credits())
+    idx = ShowIndex(g, extra_titles=EXTRA)
+    assert idx.cast_size[idx.keys["tv:99"]] == 0 and "tv:1000" not in idx.keys
+    inf = infer_shows([], idx, scene=scene_evidence(idx, _scene({"tv:99": 0.99}), SCENE_KEYS, alpha=0.9))
+    assert inf.titles[0].key == "tv:99" and inf.titles[0].prob > 0.5
+    assert not inf.reranked
+
+
+def test_confident_scene_cannot_veto_two_faces(tmp_path):
+    g = _gallery(tmp_path, _base_credits())
+    idx = ShowIndex(g, extra_titles=EXTRA)
+    inf = infer_shows([_face(g, {1: 0.7}), _face(g, {2: 0.7})], idx,
+                      scene=scene_evidence(idx, _scene({"tv:99": 0.99}), SCENE_KEYS, alpha=0.5))
+    assert inf.titles[0].key == "tv:1" and inf.titles[0].prob > 0.5
 
 
 def test_weak_faces_carry_little_evidence(tmp_path):

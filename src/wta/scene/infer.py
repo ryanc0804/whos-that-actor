@@ -33,7 +33,16 @@ class SceneClassifier:
         self.keys, self.names, self.years = meta["keys"], meta["names"], meta["years"]
         self.temperature = float(meta["temperature"])
         self.mask = bool(meta["mask_faces"])
+        n = len(self.keys)
+        counts = np.asarray(meta.get("train_counts") or [1] * n, np.float64)
+        self.class_prior = counts / counts.sum()  # how often each show was seen in training
+        self.popularity = meta.get("popularity") or [0.0] * n
         self.sess = ort.InferenceSession(str(model_dir / "model.onnx"), providers=_providers())
+
+    def titles(self) -> list[dict]:
+        """The trained shows, as shows.ShowIndex extra_titles."""
+        return [{"key": k, "title": n, "year": y, "popularity": p}
+                for k, n, y, p in zip(self.keys, self.names, self.years, self.popularity)]
 
     def probs(self, img_bgr: np.ndarray, face_boxes_px: list | None = None) -> np.ndarray:
         """Calibrated P(show) over the trained shows. face_boxes_px: [x1, y1, x2, y2] pixel boxes

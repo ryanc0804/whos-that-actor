@@ -25,13 +25,15 @@ They are licensed for non-commercial research use only.
 ```bash
 uv run wta gallery --popular 2000          # build the actor gallery (resumable; re-run to extend)
 uv run wta gallery --popular 2000 --tv 150 --movies 300   # + main casts of well-known titles
-uv run wta identify screenshot.png         # likely show + top-5 actors per face + annotated image in data/outputs/
+uv run wta identify screenshot.png         # likely show (faces + scene) + top-5 actors per face + annotated image in data/outputs/
+uv run wta identify screenshot.png --no-scene             # show from the faces only (no scene classifier)
 uv run wta identify screenshot.png --no-shows             # faces only (no show inference / re-ranking)
 uv run wta identify screenshot.png --show "The Bear"      # restrict to one cast (upper bound)
 uv run wta label                           # test-set labeling tool -> http://127.0.0.1:8770
 uv run wta scene-data                      # scene-classifier frames from TMDb (200 shows + 30 unseen; resumable)
 uv run wta scene-train                     # train + evaluate + export data/scene/model/model.onnx (train extra)
 uv run wta scene screenshot.png            # top-5 shows from the whole frame (ONNX; no torch needed)
+uv run wta show-eval                       # faces vs scene vs both on held-out frames; tunes SCENE_ALPHA
 uv run pytest
 ```
 
@@ -66,7 +68,8 @@ aren't biased toward the model's answers.
 | `src/wta/faces.py` | InsightFace wrapper: SCRFD detection + ArcFace 512-d embeddings |
 | `src/wta/gallery.py` | gallery build: select → fetch → photos → embed → assemble (cleaned templates) |
 | `src/wta/match.py` | cosine matching, top-k, unknown threshold, cast restriction |
-| `src/wta/shows.py` | show inference from all faces' candidates + shared credits; cast re-ranking |
+| `src/wta/shows.py` | show inference from all faces' candidates + shared credits + the scene classifier; cast re-ranking |
+| `src/wta/show_eval.py` | `wta show-eval`: faces / scene / both on held-out frames, picks the scene weight |
 | `src/wta/scene/` | scene → show classifier: TMDb dataset (`data.py`), training (`train.py`), ONNX inference (`infer.py`) |
 | `src/wta/labeler/` | test-set labeling tool (FastAPI + one static page) |
 | `src/wta/cli.py` | `wta` command |
@@ -112,8 +115,30 @@ aren't biased toward the model's answers.
       Big Bang Theory → Roseanne, where both recognized actors starred in both). One face alone
       is never confident (correct: actors have dozens of credits). Parameters are untuned
       (temperature, out score, ρ, prior); tune on the test set.
-- [ ] 5. Combine scene + multi-face evidence, re-rank by cast (re-ranking done in step 4; the
-      scene classifier plugs in as `infer_shows(log_prior=...)`); optional show name done (`--show`)
+- [x] 5. Combine scene + multi-face evidence, re-rank by cast (`shows.py`, `wta show-eval`; model in
+      the `shows.py` docstring). The classifier's calibrated P(show) becomes a likelihood ratio
+      p_s / q_s (q_s: how often the show was in its training data, 16–247 frames) mixed with 1 at
+      weight α, so a confident wrong scene can't veto the faces. Titles it wasn't trained on are left
+      neutral, and its 200 shows join the title list even with no gallery actor in them. Each face is
+      re-ranked by the other faces and the scene, not its own match (which counted it twice), so a
+      single face is now re-ranked too. Optional show name: `--show`. α = 0.9 was picked on val frames
+      plus 15 of the unseen shows; reported on the test frames (3,428, 200 shows) and the other 15
+      unseen shows (370 frames). Right show ranked first:
+
+      | | faces only | scene only | **both** |
+      |---|---|---|---|
+      | test, all frames | 35.5% | 35.9% | **61.0%** |
+      | test, 1 face (1,330) | 23.0% | 30.5% | **54.6%** |
+      | test, 2+ faces (1,994) | 45.6% | 40.1% | **67.1%** |
+      | unseen shows | 18.6% | 0% | **18.9%** |
+
+      Guesses at ≥50%: on test, 37% of frames (right 98.0%) vs 17% with faces only (right 93.6%). On
+      unseen shows the scene adds a few confident mistakes (2.7% of frames vs 1.6%). The scene alone
+      (35.9%) is below the classifier's own top-1 (46.4%) because it can't rule out the 68,790 titles
+      it wasn't trained on, and popular ones outrank it when no face helps. Caveats: these are TMDb
+      stills, the classifier's own domain, so re-check α on real screenshots. The probabilities are
+      conservative: P_OTHER and the title prior are untuned (a Bear still with an unrecognized face:
+      scene 92% → The Bear ranked first but at 10%). Calibrate them on the test set.
 - [ ] 6. Web app (React/Vite + FastAPI, Hugging Face Spaces)
 - [ ] 7. (optional) Fine-tune ArcFace on TV-style faces
 - [ ] Evaluation + failure analysis
