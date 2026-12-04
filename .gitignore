@@ -11,3 +11,4 @@ dist/
 testset/images/
 testset/emb/
 testset/*.tmp
+build/

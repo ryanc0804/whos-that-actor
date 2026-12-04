@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Who's That Actor?</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #111317; --panel: #181b21; --panel2: #1f232a; --line: #2c313a; --text: #e7e9ee;
+    --muted: #8d94a1; --accent: #5b9dff; --ok: #3fbf7f; --warn: #f0b429; --bad: #e5484d;
+    --radius: 8px; font-synthesis: none;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  button, input { font: inherit; color: inherit; }
+  button { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+  button:hover { border-color: #3d4450; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #0b1220; font-weight: 600; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  kbd { font: 12px ui-monospace, monospace; background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+
+  header { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding: 12px 18px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 17px; margin: 0; }
+  header .sub { color: var(--muted); }
+  header .opts { margin-left: auto; display: flex; gap: 14px; align-items: center; color: var(--muted); }
+  header label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 0; min-height: calc(100vh - 100px); }
+  @media (max-width: 960px) { .layout { grid-template-columns: 1fr; } }
+  main { padding: 18px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+  aside { background: var(--panel); border-left: 1px solid var(--line); padding: 16px; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  @media (max-width: 960px) { aside { border-left: 0; border-top: 1px solid var(--line); } }
+
+  .drop { border: 2px dashed var(--line); border-radius: 12px; padding: 48px 20px; text-align: center; color: var(--muted); }
+  .drop.over { border-color: var(--accent); background: #5b9dff10; }
+  .drop h2 { color: var(--text); font-size: 18px; margin: 0 0 6px; }
+  .drop p { margin: 6px 0; }
+  .drop .how { max-width: 560px; margin: 22px auto 0; text-align: left; font-size: 13px; }
+  .drop .how li { margin: 4px 0; }
+
+  .stagewrap { display: flex; justify-content: center; }
+  .stage { position: relative; display: inline-block; line-height: 0; max-width: 100%; }
+  .stage img { display: block; max-width: 100%; max-height: 70vh; border-radius: 4px; }
+  .box { position: absolute; border: 2px solid var(--ok); border-radius: 3px; cursor: pointer; }
+  .box.unknown { border-color: var(--warn); border-style: dashed; }
+  .box.sel { border-width: 3px; box-shadow: 0 0 0 2px #000a, 0 0 0 9999px #0005; z-index: 2; }
+  .box .tag { position: absolute; left: -2px; bottom: 100%; margin-bottom: 3px; line-height: 1.25; font-size: 12px; white-space: nowrap;
+    background: #000d; padding: 1px 6px; border-radius: 3px; color: #fff; pointer-events: none; }
+  .status { color: var(--muted); min-height: 20px; }
+  .status.err { color: var(--bad); }
+  .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%;
+    animation: spin .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; font-weight: 600; }
+  .titles { display: flex; flex-direction: column; gap: 8px; }
+  .title { display: grid; grid-template-columns: 46px 1fr auto; gap: 12px; align-items: center; background: var(--panel); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 8px 12px 8px 8px; }
+  .title img, .title .noposter { width: 46px; height: 69px; object-fit: cover; border-radius: 4px; background: var(--panel2); }
+  .title .name { font-weight: 600; }
+  .title .why { color: var(--muted); font-size: 12px; }
+  .title .p { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .title.first { border-color: #3fbf7f80; }
+  .note { color: var(--muted); font-size: 12px; }
+
+  .facetabs { display: flex; flex-wrap: wrap; gap: 6px; }
+  .facetab { position: relative; padding: 0; border-radius: 6px; overflow: hidden; width: 56px; height: 56px; border: 2px solid transparent; background: #000; }
+  .facetab.sel { border-color: var(--accent); }
+  .facetab canvas { width: 100%; height: 100%; display: block; }
+  .facetab span { position: absolute; left: 2px; top: 1px; font-size: 11px; background: #000b; padding: 0 4px; border-radius: 3px; }
+  .warnbox { background: #f0b42914; border: 1px solid #f0b42955; color: #f3d38a; border-radius: 6px; padding: 7px 10px; font-size: 13px; }
+
+  .matches { display: flex; flex-direction: column; gap: 6px; }
+  .match { display: grid; grid-template-columns: 44px 1fr; gap: 10px; align-items: center; padding: 6px; border-radius: 6px; cursor: pointer; border: 1px solid transparent; text-align: left; background: none; width: 100%; }
+  .match:hover { background: var(--panel2); }
+  .match.sel { background: #24304a; border-color: #3b4d73; }
+  .match img, .match .nophoto { width: 44px; height: 56px; object-fit: cover; border-radius: 4px; background: var(--panel2); }
+  .match .row1 { display: flex; justify-content: space-between; gap: 8px; }
+  .match .nm { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .match .pct { font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+  .match .kf { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar { height: 4px; background: var(--panel2); border-radius: 2px; margin-top: 4px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--accent); }
+
+  .film .head { display: flex; gap: 12px; align-items: center; margin-bottom: 10px; }
+  .film .head img { width: 64px; height: 90px; object-fit: cover; border-radius: 6px; background: var(--panel2); }
+  .film .head .nm { font-size: 16px; font-weight: 600; }
+  .film .inlikely { background: #3fbf7f1a; border: 1px solid #3fbf7f55; border-radius: 6px; padding: 6px 10px; margin-bottom: 10px; font-size: 13px; }
+  .known { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+  .known div { font-size: 11px; color: var(--muted); line-height: 1.25; }
+  .known img, .known .noposter { width: 100%; aspect-ratio: 2/3; object-fit: cover; border-radius: 4px; background: var(--panel2); display: block; margin-bottom: 3px; }
+  .credits { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+  .credits li { display: grid; grid-template-columns: 40px 1fr; gap: 8px; padding: 4px 0; border-top: 1px solid var(--line); }
+  .credits li.hl { background: #3fbf7f14; }
+  .credits .yr { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .credits .ch { color: var(--muted); font-size: 12px; }
+  .filter { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; margin-bottom: 6px; }
+
+  footer { padding: 14px 18px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; }
+  footer img { height: 12px; vertical-align: -1px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Who's That Actor?</h1>
+  <span class="sub">Paste a TV or movie screenshot: every face gets its 5 most likely actors and their filmography.</span>
+  <div class="opts">
+    <label title="Guess the show from all faces together and re-rank each face by it"><input type="checkbox" id="optShows" checked> show context</label>
+    <label title="Also use the scene classifier (sets, lighting, color grading) for the show guess"><input type="checkbox" id="optScene" checked> scene classifier</label>
+    <button class="primary" id="pick">Choose image…</button>
+    <input type="file" id="file" accept="image/*" class="hidden">
+  </div>
+</header>
+
+<div class="layout">
+  <main>
+    <div class="drop" id="drop">
+      <h2>Paste a screenshot (<kbd>Ctrl</kbd>+<kbd>V</kbd>), drop an image here, or choose a file</h2>
+      <p>Nothing is stored: the image is processed and discarded.</p>
+      <p class="examples">Or try a TMDb episode still:
+        <button data-src="/qtt1xQEwSTYyN6lcOYK41FOwmH1.jpg">Breaking Bad</button>
+        <button data-src="/xXbmG475A38gxP7DUXDCdup6iSE.jpg">The Office</button>
+        <button data-src="/uLES7sRpy7Ih6Kr6XCaYj1GyfTw.jpg">Stranger Things</button>
+        <button data-src="/hD2bwij7FnieuFboMdDXYPqdam.jpg">Lost</button>
+      </p>
+      <ol class="how">
+        <li><b>Faces</b> are found with SCRFD and turned into ArcFace embeddings (InsightFace).</li>
+        <li>Each face is compared with a gallery of <span id="nActors">~2,900</span> actors built from TMDb profile photos.</li>
+        <li>The <b>show</b> is guessed from all faces at once (which titles they share) and from a scene classifier
+          that knows the look of 200 TV shows, then each face's list is re-ranked by that guess.</li>
+        <li>Click a face, then an actor, to see what else they've been in.</li>
+      </ol>
+    </div>
+    <div class="stagewrap hidden" id="stagewrap"><div class="stage" id="stage"><img id="img" alt="your screenshot"></div></div>
+    <div class="status" id="status"></div>
+    <section id="titlesec" class="hidden">
+      <h3>Likely from</h3>
+      <div class="titles" id="titles"></div>
+      <div class="note" id="scenenote"></div>
+    </section>
+  </main>
+
+  <aside>
+    <section id="facesec">
+      <h3 id="facehead">Faces</h3>
+      <div class="note" id="noface">Results appear here.</div>
+      <div class="facetabs" id="facetabs"></div>
+    </section>
+    <section id="matchsec" class="hidden">
+      <h3 id="matchhead">Top 5</h3>
+      <div id="facewarn"></div>
+      <div class="matches" id="matches"></div>
+    </section>
+    <section id="filmsec" class="hidden film"></section>
+  </aside>
+</div>
+
+<footer>
+  <span><a href="https://www.themoviedb.org/" target="_blank" rel="noopener">TMDB</a>: this product uses the TMDB API but is not endorsed or certified by TMDB.</span>
+  <span>Face models: InsightFace buffalo_l (non-commercial research use).</span>
+  <span>CAP 5415 course project.</span>
+</footer>
+
+<script>
+const IMG = "https://image.tmdb.org/t/p/";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const pct = (p) => (p >= 0.995 ? ">99" : p < 0.005 ? "<1" : Math.round(p * 100)) + "%";
+const state = { file: null, res: null, face: 0, actor: null, person: {} };
+
+fetch("/api/health").then((r) => r.json()).then((h) => { $("nActors").textContent = h.actors.toLocaleString(); }).catch(() => {});
+
+// ---------------------------------------------------------------- input
+$("pick").onclick = () => $("file").click();
+$("file").onchange = (e) => e.target.files[0] && load(e.target.files[0]);
+document.addEventListener("paste", (e) => {
+  const item = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith("image/"));
+  if (item) load(item.getAsFile());
+});
+for (const ev of ["dragover", "dragenter"]) document.addEventListener(ev, (e) => { e.preventDefault(); $("drop").classList.add("over"); });
+for (const ev of ["dragleave", "drop"]) document.addEventListener(ev, (e) => { e.preventDefault(); $("drop").classList.remove("over"); });
+document.addEventListener("drop", (e) => { const f = e.dataTransfer?.files?.[0]; if (f && f.type.startsWith("image/")) load(f); });
+$("optShows").onchange = () => { $("optScene").disabled = !$("optShows").checked; state.file && run(); };
+$("optScene").onchange = () => state.file && run();
+document.querySelectorAll(".examples button").forEach((b) => (b.onclick = async (e) => {
+  e.stopPropagation();
+  setStatus('<span class="spinner"></span>Downloading the example from TMDb…');
+  try {
+    const blob = await (await fetch(IMG + "w780" + b.dataset.src)).blob();
+    load(new File([blob], "example.jpg", { type: blob.type || "image/jpeg" }));
+  } catch { setStatus("Couldn't download the example.", true); }
+}));
+
+function load(file) {
+  state.file = file;
+  const img = $("img");
+  if (img.src) URL.revokeObjectURL(img.src);
+  img.src = URL.createObjectURL(file);
+  $("drop").classList.add("hidden");
+  $("stagewrap").classList.remove("hidden");
+  run();
+}
+
+async function run() {
+  const fd = new FormData();
+  fd.append("image", state.file);
+  fd.append("shows", $("optShows").checked ? 1 : 0);
+  fd.append("scene", $("optScene").checked ? 1 : 0);
+  setStatus('<span class="spinner"></span>Finding faces and matching…');
+  clearBoxes();
+  try {
+    const r = await fetch("/api/identify", { method: "POST", body: fd });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    state.res = await r.json();
+  } catch (err) {
+    setStatus("Couldn't process that image: " + esc(err.message), true);
+    return;
+  }
+  if (!$("img").complete) await new Promise((ok) => ($("img").onload = ok));
+  state.face = 0;
+  state.actor = null;
+  render();
+}
+
+function setStatus(html, err = false) { $("status").innerHTML = html; $("status").classList.toggle("err", err); }
+function clearBoxes() { document.querySelectorAll(".box").forEach((b) => b.remove()); }
+
+// ---------------------------------------------------------------- results
+function render() {
+  const res = state.res;
+  const n = res.faces.length;
+  setStatus(`${n} face${n === 1 ? "" : "s"} found · ${(res.timing_ms.total / 1000).toFixed(1)} s` +
+    (n === 0 ? " · nothing to match (faces smaller than ~20 px or turned away aren't detected)" : ""));
+  renderBoxes();
+  renderTitles();
+  renderFaceTabs();
+  renderFace();
+}
+
+function topName(f) { return f.unknown ? "?" : f.matches[0]?.name || "?"; }
+
+function renderBoxes() {
+  clearBoxes();
+  const { width: W, height: H } = state.res.image;
+  state.res.faces.forEach((f, i) => {
+    const [x1, y1, x2, y2] = f.bbox;
+    const b = document.createElement("div");
+    b.className = "box" + (f.unknown ? " unknown" : "") + (i === state.face ? " sel" : "");
+    Object.assign(b.style, { left: (x1 / W) * 100 + "%", top: (y1 / H) * 100 + "%", width: ((x2 - x1) / W) * 100 + "%", height: ((y2 - y1) / H) * 100 + "%" });
+    b.innerHTML = `<span class="tag">${i + 1} · ${esc(topName(f))}</span>`;
+    b.onclick = () => selectFace(i);
+    $("stage").appendChild(b);
+  });
+}
+
+function renderTitles() {
+  const res = state.res;
+  const sec = $("titlesec");
+  if (!res.titles.length) { sec.classList.add("hidden"); return; }
+  sec.classList.remove("hidden");
+  $("titles").innerHTML = res.titles.map((t, i) => {
+    const poster = t.poster_path ? `<img src="${IMG}w92${t.poster_path}" alt="">` : `<div class="noposter"></div>`;
+    const who = Object.entries(t.support).map(([fi, nm]) => `face ${+fi + 1}: ${esc(nm)}`).join(" · ");
+    const url = `https://www.themoviedb.org/${t.media_type}/${t.id}`;
+    return `<div class="title ${i === 0 ? "first" : ""}">${poster}<div><div class="name"><a href="${url}" target="_blank" rel="noopener">${esc(t.title)}</a>
+      ${t.year ? `<span class="why">(${t.year})</span>` : ""}</div><div class="why">${who || (t.media_type === "tv" ? "TV" : "movie")}</div></div>
+      <div class="p">${pct(t.prob)}</div></div>`;
+  }).join("") + `<div class="note">${pct(res.p_other)} none of these / can't tell</div>`;
+  const sc = res.scene.length ? "Scene classifier alone: " + res.scene.map((s) => `${esc(s.title)} ${pct(s.prob)}`).join(", ") + ". " : "";
+  const rr = res.reranked ? "Each face's matches below are re-ranked by this guess." :
+    res.faces.length ? "Only one face and no scene evidence, so its matches aren't re-ranked." : "";
+  $("scenenote").textContent = "";
+  $("scenenote").innerHTML = esc(sc + rr);
+}
+
+function renderFaceTabs() {
+  const faces = state.res.faces;
+  $("noface").classList.toggle("hidden", faces.length > 0);
+  $("noface").textContent = "No faces found.";
+  $("facehead").textContent = faces.length ? `Faces (${faces.length})` : "Faces";
+  const img = $("img");
+  const sx = img.naturalWidth / state.res.image.width, sy = img.naturalHeight / state.res.image.height;
+  $("facetabs").innerHTML = "";
+  faces.forEach((f, i) => {
+    const btn = document.createElement("button");
+    btn.className = "facetab" + (i === state.face ? " sel" : "");
+    btn.title = `Face ${i + 1}: ${topName(f)}`;
+    const c = document.createElement("canvas");
+    c.width = c.height = 112;
+    const [x1, y1, x2, y2] = f.bbox;
+    const m = 0.25 * (x2 - x1), side = Math.max(x2 - x1, y2 - y1) + 2 * m;
+    const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
+    c.getContext("2d").drawImage(img, (cx - side / 2) * sx, (cy - side / 2) * sy, side * sx, side * sy, 0, 0, 112, 112);
+    btn.appendChild(c);
+    btn.insertAdjacentHTML("beforeend", `<span>${i + 1}</span>`);
+    btn.onclick = () => selectFace(i);
+    $("facetabs").appendChild(btn);
+  });
+}
+
+function selectFace(i) {
+  state.face = i;
+  state.actor = null;
+  renderBoxes();
+  document.querySelectorAll(".facetab").forEach((b, j) => b.classList.toggle("sel", j === i));
+  renderFace();
+}
+
+function renderFace() {
+  const f = state.res.faces[state.face];
+  $("matchsec").classList.toggle("hidden", !f);
+  $("filmsec").classList.add("hidden");
+  if (!f) return;
+  $("matchhead").textContent = `Face ${state.face + 1}: top 5 (${Math.round(f.size)} px)`;
+  let warn = "";
+  if (f.unknown) {
+    warn = f.p_out != null
+      ? `Probably not anyone in the gallery (${pct(f.p_out)}). The names below are the closest look-alikes.`
+      : `Low similarity (${f.matches[0]?.score.toFixed(2)}): this may be someone not in the gallery.`;
+  } else if (f.size < 40) {
+    warn = "Small face: matches are less reliable below ~40 px.";
+  }
+  $("facewarn").innerHTML = warn ? `<div class="warnbox">${esc(warn)}</div>` : "";
+  const useProb = f.matches.some((m) => m.prob != null);
+  $("matches").innerHTML = f.matches.map((m, j) => {
+    const photo = m.profile_path ? `<img src="${IMG}w185${m.profile_path}" alt="" loading="lazy">` : `<div class="nophoto"></div>`;
+    const val = useProb ? m.prob : Math.max(0, m.score);
+    const label = useProb ? pct(m.prob) : `similarity ${m.score.toFixed(2)}`;
+    return `<button class="match ${state.actor === m.person_id ? "sel" : ""}" data-pid="${m.person_id}">${photo}<div style="min-width:0">
+      <div class="row1"><span class="nm">${j + 1}. ${esc(m.name)}</span><span class="pct">${label}</span></div>
+      <div class="kf">${esc(m.known_for.join(", "))}</div><div class="bar"><i style="width:${Math.min(100, val * 100)}%"></i></div></div></button>`;
+  }).join("");
+  document.querySelectorAll(".match").forEach((b) => (b.onclick = () => selectActor(+b.dataset.pid)));
+  $("matches").insertAdjacentHTML("afterend", "");
+  if (f.matches.length && !f.unknown) selectActor(f.matches[0].person_id);
+}
+
+async function selectActor(pid) {
+  state.actor = pid;
+  document.querySelectorAll(".match").forEach((b) => b.classList.toggle("sel", +b.dataset.pid === pid));
+  const sec = $("filmsec");
+  sec.classList.remove("hidden");
+  sec.innerHTML = '<span class="spinner"></span>';
+  let p = state.person[pid];
+  if (!p) {
+    try { p = state.person[pid] = await (await fetch(`/api/person/${pid}`)).json(); }
+    catch { sec.innerHTML = '<div class="note">Couldn\'t load the filmography.</div>'; return; }
+  }
+  if (state.actor !== pid) return;
+  renderFilm(p);
+}
+
+function renderFilm(p) {
+  const likely = new Set((state.res.titles || []).slice(0, 1).map((t) => t.key));
+  const inLikely = p.credits.find((c) => likely.has(c.key));
+  const known = [...p.credits].sort((a, b) => b.popularity - a.popularity).slice(0, 8);
+  const byYear = [...p.credits].sort((a, b) => (b.year || 0) - (a.year || 0));
+  const photo = p.profile_path ? `<img src="${IMG}w185${p.profile_path}" alt="">` : "";
+  const role = (c) => [c.character && `as ${esc(c.character)}`, c.episodes && `${c.episodes} ep.`].filter(Boolean).join(" · ");
+  $("filmsec").innerHTML = `<h3>Filmography</h3>
+    <div class="head">${photo}<div><div class="nm">${esc(p.name)}</div><a href="${p.tmdb_url}" target="_blank" rel="noopener">TMDb page ↗</a>
+    <div class="note">${p.credits.length} acting credits</div></div></div>
+    ${inLikely ? `<div class="inlikely">In <b>${esc(inLikely.title)}</b> ${role(inLikely)}</div>` : ""}
+    <div class="known">${known.map((c) => `<div>${c.poster_path ? `<img src="${IMG}w154${c.poster_path}" alt="" loading="lazy">` : '<div class="noposter"></div>'}${esc(c.title)}</div>`).join("")}</div>
+    <input class="filter" id="filter" placeholder="Filter ${p.credits.length} credits…">
+    <ul class="credits" id="credits"></ul>`;
+  const draw = (q) => {
+    q = q.toLowerCase();
+    $("credits").innerHTML = byYear.filter((c) => !q || (c.title || "").toLowerCase().includes(q) || c.character.toLowerCase().includes(q))
+      .map((c) => `<li class="${likely.has(c.key) ? "hl" : ""}"><span class="yr">${c.year || "—"}</span><div>
+        <a href="https://www.themoviedb.org/${c.media_type}/${c.id}" target="_blank" rel="noopener">${esc(c.title)}</a>
+        <span class="ch">${c.media_type === "tv" ? "TV" : ""} ${role(c)}</span></div></li>`).join("");
+  };
+  $("filter").oninput = (e) => draw(e.target.value);
+  draw("");
+}
+</script>
+</body>
+</html>

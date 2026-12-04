@@ -165,8 +165,19 @@ def cmd_scene(a):
 
 
 def cmd_show_eval(a):
-    from .show_eval import RESULTS, evaluate
+    from .show_eval import PRIOR_RESULTS, RESULTS, evaluate, tune_prior
 
+    if a.tune_prior:
+        out = tune_prior()
+        print(f"chosen on val + unseen_tune: PRIOR_POWER={out['prior_power']} P_OTHER={out['p_other']} "
+              f"(SCENE_ALPHA={out['alpha']})")
+        for name in ("current", "chosen"):
+            for g, s in out[name].items():
+                ca = f"{s['confident_acc']:.1%}" if s["confident_acc"] is not None else "-"
+                print(f"  {name:7s} {g:12s} top-1 {s['top1']:6.1%}  ≥50% confident {s['confident']:6.1%} (right {ca})"
+                      f"  log-lik {s['loglik']:.2f}")
+        print(f"\nfull results: {PRIOR_RESULTS}")
+        return
     out = evaluate(refresh=a.refresh)
     print(f"SCENE_ALPHA chosen on val + unseen_tune: {out['alpha']}   (classifier alone, test top-1: "
           f"{out['classifier_argmax_top1_test']:.1%})")
@@ -177,6 +188,29 @@ def cmd_show_eval(a):
             print(f"  {name:6s} top-1 {s['top1']:6.1%}  top-3 {s['top3']:6.1%}  ≥50% confident {s['confident']:6.1%}"
                   f" (right {ca})  log-lik {s['loglik']:.2f}")
     print(f"\nfull results: {RESULTS}")
+
+
+def cmd_eval(a):
+    from .evaluate import RESULTS, evaluate
+
+    out = evaluate(parts=a.parts, refresh=a.refresh)
+    print(json.dumps({k: out[k] for k in a.parts if k in out}, indent=1))
+    print(f"\nfull results: {RESULTS}  (failure sheets next to it)")
+
+
+def cmd_serve(a):
+    import uvicorn
+
+    from .app.server import create_app
+
+    print(f"open http://{a.host}:{a.port}")
+    uvicorn.run(create_app(), host=a.host, port=a.port, log_level="warning")
+
+
+def cmd_bundle(a):
+    from .app.bundle import bundle
+
+    bundle(Path(a.out))
 
 
 def main(argv=None):
@@ -246,7 +280,24 @@ def main(argv=None):
 
     ev = sub.add_parser("show-eval", help="evaluate show inference (faces / scene / both) on held-out frames")
     ev.add_argument("--refresh", action="store_true", help="recompute faces + classifier output (cached)")
+    ev.add_argument("--tune-prior", action="store_true",
+                    help="grid over PRIOR_POWER and P_OTHER at the current SCENE_ALPHA instead")
     ev.set_defaults(fn=cmd_show_eval)
+
+    fe = sub.add_parser("eval", help="evaluate the face matcher: held-out photos, TMDb stills, labeled test set")
+    fe.add_argument("parts", nargs="*", default=["photos", "frames", "testset"],
+                    choices=["photos", "frames", "testset"])
+    fe.add_argument("--refresh", action="store_true", help="recompute cached faces")
+    fe.set_defaults(fn=cmd_eval)
+
+    sv = sub.add_parser("serve", help="run the web app")
+    sv.add_argument("--host", default="127.0.0.1")
+    sv.add_argument("--port", type=int, default=8780)
+    sv.set_defaults(fn=cmd_serve)
+
+    bd = sub.add_parser("bundle", help="copy the app + the data it needs into a folder for Hugging Face Spaces")
+    bd.add_argument("--out", default="build/space")
+    bd.set_defaults(fn=cmd_bundle)
 
     a = p.parse_args(argv)
     a.fn(a)

@@ -142,3 +142,69 @@ def evaluate(alphas=ALPHAS, refresh: bool = False) -> dict:
     }
     RESULTS.write_text(json.dumps(out, indent=1))
     return out
+
+
+PRIOR_POWERS = (0.5, 1.0, 1.5, 2.0, 3.0)
+P_OTHERS = (0.5, 0.3, 0.2, 0.1, 0.05, 0.02)
+PRIOR_RESULTS = SCENE_DIR / "show_eval_prior.json"
+
+
+def tune_prior(alpha: float | None = None) -> dict:
+    """Grid over PRIOR_POWER (how much popular titles are favored) and P_OTHER (prior of "none of
+    these"), faces + scene at SCENE_ALPHA, chosen like alpha: mean log P(right answer) on val and
+    unseen_tune, weighted equally. Neither changes which trained show the scene prefers, so this
+    is mostly calibration; PRIOR_POWER also trades popular titles against obscure ones."""
+    from .shows import SCENE_ALPHA
+
+    alpha = SCENE_ALPHA if alpha is None else alpha
+    items = [it for it in json.loads(MANIFEST.read_text()) if it["split"] in ("val", "test", "unseen")]
+    clf = SceneClassifier()
+    emb, owner, size, probs = _features(items, clf)
+    gallery = Gallery()
+    index = ShowIndex(gallery, extra_titles=clf.titles())
+    cls_t = index.title_index(clf.keys)
+    ratio = probs / clf.class_prior
+    pop = np.log1p(np.array([m["popularity"] for m in index.meta]))
+    lps = [pp * pop - _logsumexp(pp * pop) for pp in PRIOR_POWERS]
+    starts = np.searchsorted(owner, np.arange(len(items) + 1))
+    # per config and frame: top-1 hit, log P(answer), max P(title)
+    rec = np.zeros((len(PRIOR_POWERS), len(P_OTHERS), len(items), 3))
+    po = np.array(P_OTHERS)
+    for j, it in enumerate(tqdm(items, desc="prior grid")):
+        faces = [FaceResult([0, 0, 0, 0], 1.0, float(size[r]), scores=gallery.scores(emb[r]))
+                 for r in range(starts[j], starts[j + 1])]
+        base = np.zeros(len(index))
+        for *_, llr in face_evidence(faces, index):
+            base += llr
+        base[cls_t] += np.log((1 - alpha) + alpha * ratio[j])
+        target = index.keys.get(it["key"])
+        for a, lp0 in enumerate(lps):
+            lp = lp0 + base
+            lse, top = _logsumexp(lp), int(lp.argmax())
+            z = np.logaddexp(np.log1p(-po) + lse, np.log(po))
+            ans = (np.log1p(-po) + lp[target] - z) if target is not None else (np.log(po) - z)
+            rec[a, :, j, 0] = float(target is not None and top == target)
+            rec[a, :, j, 1] = ans
+            rec[a, :, j, 2] = np.exp(np.log1p(-po) + lp[top] - z)
+
+    group = np.array([_group(it) for it in items])
+    tune = 0.5 * rec[:, :, group == "val", 1].mean(-1) + 0.5 * rec[:, :, group == "unseen_tune", 1].mean(-1)
+    a, b = np.unravel_index(np.argmax(tune), tune.shape)
+
+    def summary(a, b, g):
+        r = rec[a, b, group == g]
+        conf = r[:, 2] >= 0.5
+        return {"top1": round(float(r[:, 0].mean()), 4), "loglik": round(float(r[:, 1].mean()), 4),
+                "confident": round(float(conf.mean()), 4),
+                "confident_acc": round(float(r[conf, 0].mean()), 4) if conf.any() else None}
+
+    from .shows import P_OTHER, PRIOR_POWER
+
+    cur = (PRIOR_POWERS.index(PRIOR_POWER), P_OTHERS.index(P_OTHER))
+    out = {"alpha": alpha, "prior_power": PRIOR_POWERS[a], "p_other": P_OTHERS[b],
+           "tuning_loglik": {f"{pp}/{p}": round(float(tune[i, k]), 4)
+                             for i, pp in enumerate(PRIOR_POWERS) for k, p in enumerate(P_OTHERS)},
+           "chosen": {g: summary(a, b, g) for g in GROUPS},
+           "current": {g: summary(*cur, g) for g in GROUPS}}
+    PRIOR_RESULTS.write_text(json.dumps(out, indent=1))
+    return out

@@ -52,8 +52,10 @@ from .match import FaceResult, Gallery
 TEMPERATURE = 0.02  # softmax temperature on cosine scores
 OUT_SCORE = 0.30  # cosine at which an actor is as likely as "someone not in the gallery"
 RHO = 0.10  # chance a face isn't explained by the title's credits
-P_OTHER = 0.5  # prior mass of "none of the titles in the gallery's credits"
-PRIOR_POWER = 1.0  # title prior ∝ (1 + popularity) ** PRIOR_POWER
+# prior mass of "none of the titles in the gallery's credits". Not tunable on TMDb stills: every one
+# of them is from a title in the index, so the log-likelihood keeps improving down to 0 (see README)
+P_OTHER = 0.1
+PRIOR_POWER = 1.0  # title prior ∝ (1 + popularity) ** PRIOR_POWER (tuned: `wta show-eval --tune-prior`)
 N_CANDIDATES = 30  # actors per face that take part in title scoring
 MIN_FACES = 2  # without the scene, re-rank only when at least this many faces were found
 SCENE_ALPHA = 0.9  # weight of the scene classifier's likelihood ratio (tuned: `wta show-eval`)

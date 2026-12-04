@@ -9,7 +9,10 @@ import numpy as np
 
 from .gallery import GALLERY, PEOPLE
 
-DEFAULT_THRESHOLD = 0.30  # placeholder until tuned on the screenshot test set
+# best cosine below this = "probably not in the gallery". Tuned by `wta eval`: on TMDb stills (val) the
+# top match is credited in the episode 95% of the time from 0.305 up (90% from 0.285), and on held-out
+# photos 0.30 lets through 5% of people who aren't in the gallery. Re-check on the labeled screenshots.
+DEFAULT_THRESHOLD = 0.30
 
 
 @dataclass
