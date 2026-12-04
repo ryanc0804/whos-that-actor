@@ -25,7 +25,9 @@ lighting and color grading. A Bayesian model combines the titles the faces share
 classifier's output to infer the title, then re-ranks each face's candidates by that title's cast. On
 3,428 held-out episode stills the right show is ranked first 61.0\% of the time, against 35.5\% from
 the faces alone, and at the default unknown threshold 94.7\% of accepted face matches are credited in
-the episode. The system runs as a web application packaged for Hugging Face Spaces.
+the episode. An ablation shows that gallery coverage, not the recognizer, limits face matching: extending
+the gallery to the main casts of more shows raises the share of faces named from 36.8\% to 60.1\%. The
+system runs as a web application packaged for Hugging Face Spaces.
 \end{abstract}
 
 \section{Introduction}
@@ -354,6 +356,50 @@ that get a wrong guess of at least 50\% (right). Dotted line: the chosen $\alpha
 reliable. This is an upper bound on the gain, since re-ranking favors the show's cast and a wrong co-star
 still counts as credited.
 
+\paragraph{Gallery coverage.} The matcher can only name actors who are in the gallery, and how the gallery
+was chosen turned out to be its main limitation. TMDb's list of popular people follows who is trending,
+not who appears in TV frames: for the 200 shows of the scene dataset, only 47\% of each show's ten most
+frequent cast members (by episode count) were in the 2,867-actor gallery, 124 shows had fewer than half,
+and \emph{Modern Family} had none. Even shows whose casts were added lost regulars of earlier seasons:
+Laurie Holden (35 episodes of \emph{The Walking Dead}) ranked 30th in her show's cast and was left out,
+and on a night-time screenshot of her the best match was a different actress at 0.29. To measure the
+cost, we rebuilt the gallery with the 25 most frequent cast members of each of the 250 most-voted TV shows
+(instead of 50), changing nothing else: 6,138 actors and 18,361 photos, covering every scene-dataset
+show's top ten. Holden is now matched at 0.51. Table~\ref{tab:gallery} shows the effect on the same test
+stills. The share of faces with a credited top match rises from 37.9\% to 63.0\%, and even for faces of
+80 pixels or more, which the recognizer handles well, from 55\% to 83\%: many clear faces had simply
+belonged to actors outside the gallery. Adding about 3,300 actors did not cost precision: at the
+unchanged $\tau = 0.30$, 60.1\% of faces are accepted instead of 36.8\%, and 97.5\% of them are credited
+instead of 94.7\%, because many former outsiders are now in the gallery. The thresholds that reach 90\%
+and 95\% precision on validation drop to 0.255 and 0.28, so $\tau = 0.30$ is now slightly conservative.
+The gain is partly by construction, since the added casts are those of the shows the test frames come
+from; movies and less-watched shows gain less, which only a hand-labeled test set can measure. The
+held-out photo set was not re-run, because some of its out-of-gallery actors are now in the gallery. All
+other results in this report use the 2,867-actor gallery.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+TV stills (test, same models and frames) & 2,867 actors & 6,138 actors \\
+\midrule
+Top-10 cast in the gallery (mean over the 200 shows) & 47\% & 100\% \\
+Credited top match, all faces & 37.9\% & 63.0\% \\
+\quad faces of 80 px or more & 55.1\% & 83.0\% \\
+\quad faces under 20 px & 12.9\% & 22.0\% \\
+\quad after re-ranking by the inferred show & 40.9\% & 67.3\% \\
+Credited top match, unseen shows & 25.7\% & 49.9\% \\
+Faces accepted at $\tau = 0.30$ & 36.8\% & 60.1\% \\
+Credit precision of accepted faces at $\tau = 0.30$ & 94.7\% & 97.5\% \\
+$\tau$ reaching 90\% / 95\% precision on val & 0.285 / 0.305 & 0.255 / 0.28 \\
+\bottomrule
+\end{tabular}
+\caption{Gallery coverage. The larger gallery adds the 25 most frequent cast members of each of the 250
+most-voted TV shows; the face models, the frames and the threshold are unchanged.}
+\label{tab:gallery}
+\end{table}
+
 \subsection{Analysis and discussions}
 
 \paragraph{Qualitative results.} Figure~\ref{fig:examples} shows typical outputs. In the Stranger Things
@@ -447,7 +493,8 @@ episode. None of the matched actors is credited in that episode.}
 perfectly, the shared-credits model reliably finds the title when two or more faces are recognized, and
 the scene classifier turns single-face frames from guesswork (23.0\%) into usually right (54.6\%). What does
 not work yet: faces under about 24 pixels or heavily blurred, which are mostly rejected; actors outside the
-2,867-person gallery, who can at best be flagged as unknown; and shows the scene classifier never saw,
+gallery, who can at best be flagged as unknown (and who were a large share of the faces, see
+Table~\ref{tab:gallery}); and shows the scene classifier never saw,
 where it can only add noise. The main limitation of the evaluation is its domain: the stills are TMDb
 publicity frames at 448 pixels, the scene classifier's own domain, and the photos are portraits. A
 hand-labeled set of real screenshots is needed to confirm $\tau$, $\alpha$ and $P_{\text{other}}$.
@@ -459,15 +506,18 @@ runs as a web application. Pretrained face recognition alone is nearly perfect o
 difficulty lies in low-quality faces and open-set rejection, and context is what helps most: combining
 the faces' shared credits with a face-masked scene classifier ranks the right show first on 61.0\% of
 test frames instead of 35.5\%, and re-ranking faces by the inferred show recovers some small faces. A
-threshold tuned on episode credits keeps 94.7\% of accepted matches correct. The clearest next steps are a
-hand-labeled screenshot test set, a recognizer that is more robust to low resolution (or super-resolution
+threshold tuned on episode credits keeps 94.7\% of accepted matches correct, and covering the main casts of
+more shows in the gallery raises the share of faces named from 36.8\% to 60.1\% at higher precision. The
+clearest next steps are a hand-labeled screenshot test set, a gallery that also covers movies and
+less-watched shows, a recognizer that is more robust to low resolution (or super-resolution
 of small faces), and fine-tuning ArcFace on TV-style faces, which was an optional part of the proposal and
 was not done.
 
 \paragraph{What I learned.} The main lesson of this project is that with strong pretrained models, the
 hard part moves from the model to the data and the evaluation. Recognizing a clear face was already
 solved before I started; deciding when \emph{not} to answer, and measuring how often the answers are right
-without hand labels, took most of the work. Episode credits turned out to be a useful source of free
+without hand labels, took most of the work. The largest single gain in face matching came from choosing
+which actors to put in the gallery, not from any change to the model. Episode credits turned out to be a useful source of free
 supervision, but only after checking how often a random answer would pass the test (0.2\%) and thinking
 through how the test is biased. Data splits needed the same care: without splitting by episode and
 removing near-duplicate stills, the scene classifier would be tested on near-copies of its training frames

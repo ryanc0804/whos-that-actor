@@ -168,6 +168,11 @@ aren't biased toward the model's answers.
       3 photos were dropped as a different person. On the No Way Home cast poster, 11/12 faces
       are named correctly. The miss is a 27 px face (probably Jamie Foxx, who isn't in the gallery)
       and is correctly flagged unknown.
+      Gallery-size ablation (report, "Gallery coverage"): `--popular 2000 --tv 250` gives 6,138
+      actors / 18,361 photos and covers the top-10 cast of all 200 scene-dataset shows (47% before).
+      On TV stills at the same 0.30 threshold, faces accepted rise from 36.8% to 60.1% and
+      precision from 94.7% to 97.5%. The report's other results and `wta-data.zip` use the
+      2,867-actor gallery.
 - [ ] Hand-labeled screenshot test set: ~200–300 faces from 10–15 shows. The labeling tool and its
       evaluation (`wta eval testset`: top-1/top-5 with and without show context, unknown rejection,
       accuracy per difficulty tag) are done; the labels aren't. Until then the two automatic test
