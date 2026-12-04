@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <title>Who's That Actor?</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Styles: dark theme; colors are CSS variables in :root -->
 <style>
   :root {
     --bg: #111317; --panel: #181b21; --panel2: #1f232a; --line: #2c313a; --text: #e7e9ee;
@@ -104,6 +105,7 @@
 </style>
 </head>
 <body>
+<!-- Header: title, the two inference switches and the file picker -->
 <header>
   <h1>Who's That Actor?</h1>
   <span class="sub">Paste a TV or movie screenshot: every face gets its 5 most likely actors and their filmography.</span>
@@ -115,8 +117,10 @@
   </div>
 </header>
 
+<!-- Two columns: the screenshot and the title guess (main), the faces, matches and filmography (aside) -->
 <div class="layout">
   <main>
+    <!-- Drop zone, shown until the first image: how to add one, example stills, how it works -->
     <div class="drop" id="drop">
       <h2>Paste a screenshot (<kbd>Ctrl</kbd>+<kbd>V</kbd>), drop an image here, or choose a file</h2>
       <p>Nothing is stored: the image is processed and discarded.</p>
@@ -134,8 +138,11 @@
         <li>Click a face, then an actor, to see what else they've been in.</li>
       </ol>
     </div>
+    <!-- The screenshot; renderBoxes() adds the face boxes inside .stage -->
     <div class="stagewrap hidden" id="stagewrap"><div class="stage" id="stage"><img id="img" alt="your screenshot"></div></div>
+    <!-- Status line: progress, number of faces and time taken, or an error -->
     <div class="status" id="status"></div>
+    <!-- Likely titles and the scene-classifier note (renderTitles) -->
     <section id="titlesec" class="hidden">
       <h3>Likely from</h3>
       <div class="titles" id="titles"></div>
@@ -143,48 +150,82 @@
     </section>
   </main>
 
+  <!-- Side panel: faces, the selected face's matches, the selected actor's filmography -->
   <aside>
+    <!-- One thumbnail per detected face (renderFaceTabs) -->
     <section id="facesec">
       <h3 id="facehead">Faces</h3>
       <div class="note" id="noface">Results appear here.</div>
       <div class="facetabs" id="facetabs"></div>
     </section>
+    <!-- The selected face's top 5 actors (renderFace) -->
     <section id="matchsec" class="hidden">
       <h3 id="matchhead">Top 5</h3>
       <div id="facewarn"></div>
       <div class="matches" id="matches"></div>
     </section>
+    <!-- The selected actor's filmography (renderFilm) -->
     <section id="filmsec" class="hidden film"></section>
   </aside>
 </div>
 
+<!-- Footer: TMDB attribution, face-model license, course -->
 <footer>
   <span><a href="https://www.themoviedb.org/" target="_blank" rel="noopener">TMDB</a>: this product uses the TMDB API but is not endorsed or certified by TMDB.</span>
   <span>Face models: InsightFace buffalo_l (non-commercial research use).</span>
   <span>CAP 5415 course project.</span>
 </footer>
 
+<!-- Page logic: read an image, POST it to /api/identify, render the result -->
 <script>
+// ---------------------------------------------------------------- setup
+// TMDb image CDN prefix: append a size ("w92", "w185", "w780") and the file path from the API
 const IMG = "https://image.tmdb.org/t/p/";
+/**
+ * Look up an element by id.
+ * @param {string} id - Element id.
+ * @returns {HTMLElement|null} The element.
+ */
 const $ = (id) => document.getElementById(id);
+/**
+ * Escape text for insertion into HTML (& < > " ').
+ * @param {*} s - Any value; null and undefined become "".
+ * @returns {string} The escaped text.
+ */
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+/**
+ * Format a probability as a whole percentage, with ">99%" and "<1%" at the ends.
+ * @param {number} p - Probability in [0, 1].
+ * @returns {string} For example "42%".
+ */
 const pct = (p) => (p >= 0.995 ? ">99" : p < 0.005 ? "<1" : Math.round(p * 100)) + "%";
+// UI state: file = the current image (a File), res = the last /api/identify response, face = index of
+// the selected face, actor = person_id of the selected actor (null if none), person = /api/person
+// responses cached by person id
 const state = { file: null, res: null, face: 0, actor: null, person: {} };
 
+// put the real gallery size into the "how it works" text (the ~2,900 placeholder stays if this fails)
 fetch("/api/health").then((r) => r.json()).then((h) => { $("nActors").textContent = h.actors.toLocaleString(); }).catch(() => {});
 
 // ---------------------------------------------------------------- input
+// "Choose image…" opens the hidden file input; choosing a file loads it
 $("pick").onclick = () => $("file").click();
 $("file").onchange = (e) => e.target.files[0] && load(e.target.files[0]);
+// Ctrl+V anywhere on the page: load the first image on the clipboard
 document.addEventListener("paste", (e) => {
   const item = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith("image/"));
   if (item) load(item.getAsFile());
 });
+// drag and drop anywhere on the page: highlight the drop zone while dragging, load a dropped image.
+// preventDefault stops the browser from opening the dropped file itself.
 for (const ev of ["dragover", "dragenter"]) document.addEventListener(ev, (e) => { e.preventDefault(); $("drop").classList.add("over"); });
 for (const ev of ["dragleave", "drop"]) document.addEventListener(ev, (e) => { e.preventDefault(); $("drop").classList.remove("over"); });
 document.addEventListener("drop", (e) => { const f = e.dataTransfer?.files?.[0]; if (f && f.type.startsWith("image/")) load(f); });
+// the switches re-run the current image; the scene classifier is only used with show context on,
+// so its switch is disabled while show context is off
 $("optShows").onchange = () => { $("optScene").disabled = !$("optShows").checked; state.file && run(); };
 $("optScene").onchange = () => state.file && run();
+// example buttons: download the TMDb still in the browser and load it as if it were the user's file
 document.querySelectorAll(".examples button").forEach((b) => (b.onclick = async (e) => {
   e.stopPropagation();
   setStatus('<span class="spinner"></span>Downloading the example from TMDb…');
@@ -194,8 +235,13 @@ document.querySelectorAll(".examples button").forEach((b) => (b.onclick = async 
   } catch { setStatus("Couldn't download the example.", true); }
 }));
 
+/**
+ * Show a new image and identify it.
+ * @param {File|Blob} file - The image: chosen, pasted, dropped, or a downloaded example still.
+ */
 function load(file) {
   state.file = file;
+  // preview it from a local object URL (releasing the previous one), swap the drop zone for the image
   const img = $("img");
   if (img.src) URL.revokeObjectURL(img.src);
   img.src = URL.createObjectURL(file);
@@ -204,13 +250,21 @@ function load(file) {
   run();
 }
 
+/**
+ * Send the current image and the two switches to /api/identify, then render the response.
+ * On failure the error (the server's "detail" message if it sent one) goes to the status line.
+ * @returns {Promise<void>}
+ */
 async function run() {
+  // multipart form: the image plus the two switches as 0/1
   const fd = new FormData();
   fd.append("image", state.file);
   fd.append("shows", $("optShows").checked ? 1 : 0);
   fd.append("scene", $("optScene").checked ? 1 : 0);
+  // show progress and remove the previous result's boxes while waiting
   setStatus('<span class="spinner"></span>Finding faces and matching…');
   clearBoxes();
+  // a non-2xx response is turned into an error with FastAPI's {"detail": ...} message
   try {
     const r = await fetch("/api/identify", { method: "POST", body: fd });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
@@ -219,16 +273,27 @@ async function run() {
     setStatus("Couldn't process that image: " + esc(err.message), true);
     return;
   }
+  // the face thumbnails are cut from the displayed image, so wait until it has finished loading
   if (!$("img").complete) await new Promise((ok) => ($("img").onload = ok));
+  // start with the first face (the server sorts them largest first) and no actor selected
   state.face = 0;
   state.actor = null;
   render();
 }
 
+/**
+ * Set the status line.
+ * @param {string} html - Content as HTML (so it can hold a spinner); escape any user text first.
+ * @param {boolean} [err=false] - Show it as an error (red).
+ */
 function setStatus(html, err = false) { $("status").innerHTML = html; $("status").classList.toggle("err", err); }
+/** Remove every face box from the image. */
 function clearBoxes() { document.querySelectorAll(".box").forEach((b) => b.remove()); }
 
 // ---------------------------------------------------------------- results
+/**
+ * Draw a new result: status line, face boxes, likely titles, face thumbnails and the selected face.
+ */
 function render() {
   const res = state.res;
   const n = res.faces.length;
@@ -240,8 +305,18 @@ function render() {
   renderFace();
 }
 
+/**
+ * Short label for a face: its top match's name, or "?" when it is probably not in the gallery.
+ * @param {Object} f - One face of the /api/identify response.
+ * @returns {string} The label (not HTML-escaped).
+ */
 function topName(f) { return f.unknown ? "?" : f.matches[0]?.name || "?"; }
 
+/**
+ * Draw one clickable, numbered box per face over the image, labeled with the top name.
+ * Positions are percentages of the processed image's size (res.image), so the boxes stay aligned
+ * however the image is scaled on screen, and even when the server downscaled it.
+ */
 function renderBoxes() {
   clearBoxes();
   const { width: W, height: H } = state.res.image;
@@ -256,6 +331,11 @@ function renderBoxes() {
   });
 }
 
+/**
+ * Fill the "Likely from" section: up to 3 titles, each with poster, TMDb link, the faces that
+ * support it and its probability, then "none of these", then a note with the scene classifier's own
+ * top 3 and whether the faces were re-ranked. The section is hidden when there is no title guess.
+ */
 function renderTitles() {
   const res = state.res;
   const sec = $("titlesec");
@@ -269,18 +349,25 @@ function renderTitles() {
       ${t.year ? `<span class="why">(${t.year})</span>` : ""}</div><div class="why">${who || (t.media_type === "tv" ? "TV" : "movie")}</div></div>
       <div class="p">${pct(t.prob)}</div></div>`;
   }).join("") + `<div class="note">${pct(res.p_other)} none of these / can't tell</div>`;
-  const sc = res.scene.length ? "Scene classifier alone: " + res.scene.map((s) => `${esc(s.title)} ${pct(s.prob)}`).join(", ") + ". " : "";
+  // the note: the classifier's own top 3, then whether each face's list below uses the title guess.
+  // Plain text (textContent), so titles need no HTML escaping.
+  const sc = res.scene.length ? "Scene classifier alone: " + res.scene.map((s) => `${s.title} ${pct(s.prob)}`).join(", ") + ". " : "";
   const rr = res.reranked ? "Each face's matches below are re-ranked by this guess." :
     res.faces.length ? "Only one face and no scene evidence, so its matches aren't re-ranked." : "";
-  $("scenenote").textContent = "";
-  $("scenenote").innerHTML = esc(sc + rr);
+  $("scenenote").textContent = sc + rr;
 }
 
+/**
+ * Fill the face strip: one 112x112 thumbnail per face, cut from the displayed image with a canvas.
+ * Clicking a thumbnail selects that face.
+ */
 function renderFaceTabs() {
   const faces = state.res.faces;
   $("noface").classList.toggle("hidden", faces.length > 0);
   $("noface").textContent = "No faces found.";
   $("facehead").textContent = faces.length ? `Faces (${faces.length})` : "Faces";
+  // the boxes are in the processed image's pixels; the <img> shows the original file, which may be
+  // larger (the server downscales to 1920 px), so sx and sy convert between the two
   const img = $("img");
   const sx = img.naturalWidth / state.res.image.width, sy = img.naturalHeight / state.res.image.height;
   $("facetabs").innerHTML = "";
@@ -291,6 +378,7 @@ function renderFaceTabs() {
     const c = document.createElement("canvas");
     c.width = c.height = 112;
     const [x1, y1, x2, y2] = f.bbox;
+    // square crop centered on the face: the longer box side plus a quarter of the box width on each side
     const m = 0.25 * (x2 - x1), side = Math.max(x2 - x1, y2 - y1) + 2 * m;
     const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
     c.getContext("2d").drawImage(img, (cx - side / 2) * sx, (cy - side / 2) * sy, side * sx, side * sy, 0, 0, 112, 112);
@@ -301,6 +389,10 @@ function renderFaceTabs() {
   });
 }
 
+/**
+ * Select a face: highlight its box and thumbnail and show its matches.
+ * @param {number} i - Face index.
+ */
 function selectFace(i) {
   state.face = i;
   state.actor = null;
@@ -309,12 +401,19 @@ function selectFace(i) {
   renderFace();
 }
 
+/**
+ * Show the selected face's top 5: a warning when the face is probably unknown or small, then one
+ * row per actor with photo, rank, name, probability (or the raw similarity when the matches were not
+ * re-ranked), known-for titles and a bar. The top actor's filmography opens automatically unless
+ * the face is probably not in the gallery.
+ */
 function renderFace() {
   const f = state.res.faces[state.face];
   $("matchsec").classList.toggle("hidden", !f);
   $("filmsec").classList.add("hidden");
   if (!f) return;
   $("matchhead").textContent = `Face ${state.face + 1}: top 5 (${Math.round(f.size)} px)`;
+  // the warning: for unknown faces P(not in gallery) if show inference ran, else the low similarity
   let warn = "";
   if (f.unknown) {
     warn = f.p_out != null
@@ -324,6 +423,7 @@ function renderFace() {
     warn = "Small face: matches are less reliable below ~40 px.";
   }
   $("facewarn").innerHTML = warn ? `<div class="warnbox">${esc(warn)}</div>` : "";
+  // posteriors exist only after re-ranking; otherwise show the cosine similarity (bar clipped at 0)
   const useProb = f.matches.some((m) => m.prob != null);
   $("matches").innerHTML = f.matches.map((m, j) => {
     const photo = m.profile_path ? `<img src="${IMG}w185${m.profile_path}" alt="" loading="lazy">` : `<div class="nophoto"></div>`;
@@ -333,32 +433,54 @@ function renderFace() {
       <div class="row1"><span class="nm">${j + 1}. ${esc(m.name)}</span><span class="pct">${label}</span></div>
       <div class="kf">${esc(m.known_for.join(", "))}</div><div class="bar"><i style="width:${Math.min(100, val * 100)}%"></i></div></div></button>`;
   }).join("");
+  // clicking an actor opens their filmography
   document.querySelectorAll(".match").forEach((b) => (b.onclick = () => selectActor(+b.dataset.pid)));
+  // (inserts an empty string: this line has no effect)
   $("matches").insertAdjacentHTML("afterend", "");
+  // open the most likely actor right away, except for faces that are probably not in the gallery
   if (f.matches.length && !f.unknown) selectActor(f.matches[0].person_id);
 }
 
+/**
+ * Select an actor and show their filmography, fetching it from /api/person/{pid} the first time.
+ * @param {number} pid - TMDb person id.
+ * @returns {Promise<void>}
+ */
 async function selectActor(pid) {
   state.actor = pid;
   document.querySelectorAll(".match").forEach((b) => b.classList.toggle("sel", +b.dataset.pid === pid));
   const sec = $("filmsec");
   sec.classList.remove("hidden");
   sec.innerHTML = '<span class="spinner"></span>';
+  // reuse a cached response; a failed request shows a note instead
   let p = state.person[pid];
   if (!p) {
     try { p = state.person[pid] = await (await fetch(`/api/person/${pid}`)).json(); }
     catch { sec.innerHTML = '<div class="note">Couldn\'t load the filmography.</div>'; return; }
   }
+  // another actor may have been clicked while this one loaded: then the newer click wins
   if (state.actor !== pid) return;
   renderFilm(p);
 }
 
+/**
+ * Render an actor's filmography: photo, name and TMDb link; their role in the most likely title if
+ * they are credited in it; their 8 most popular credits as posters; and a filterable list of all
+ * credits, newest first, with the most likely title highlighted.
+ * @param {Object} p - The /api/person response: {id, name, profile_path, tmdb_url, credits}.
+ */
 function renderFilm(p) {
+  // key of the top title guess (an empty set when there is none)
   const likely = new Set((state.res.titles || []).slice(0, 1).map((t) => t.key));
   const inLikely = p.credits.find((c) => likely.has(c.key));
   const known = [...p.credits].sort((a, b) => b.popularity - a.popularity).slice(0, 8);
   const byYear = [...p.credits].sort((a, b) => (b.year || 0) - (a.year || 0));
   const photo = p.profile_path ? `<img src="${IMG}w185${p.profile_path}" alt="">` : "";
+  /**
+   * Describe a credit's role, e.g. "as Walter White · 62 ep." (HTML-escaped).
+   * @param {Object} c - One credit.
+   * @returns {string} The description, or "" when neither character nor episodes are known.
+   */
   const role = (c) => [c.character && `as ${esc(c.character)}`, c.episodes && `${c.episodes} ep.`].filter(Boolean).join(" · ");
   $("filmsec").innerHTML = `<h3>Filmography</h3>
     <div class="head">${photo}<div><div class="nm">${esc(p.name)}</div><a href="${p.tmdb_url}" target="_blank" rel="noopener">TMDb page ↗</a>
@@ -367,6 +489,10 @@ function renderFilm(p) {
     <div class="known">${known.map((c) => `<div>${c.poster_path ? `<img src="${IMG}w154${c.poster_path}" alt="" loading="lazy">` : '<div class="noposter"></div>'}${esc(c.title)}</div>`).join("")}</div>
     <input class="filter" id="filter" placeholder="Filter ${p.credits.length} credits…">
     <ul class="credits" id="credits"></ul>`;
+  /**
+   * Fill the credit list with the credits whose title or character contains q (case-insensitive).
+   * @param {string} q - Filter text; "" shows every credit.
+   */
   const draw = (q) => {
     q = q.toLowerCase();
     $("credits").innerHTML = byYear.filter((c) => !q || (c.title || "").toLowerCase().includes(q) || c.character.toLowerCase().includes(q))
@@ -374,6 +500,7 @@ function renderFilm(p) {
         <a href="https://www.themoviedb.org/${c.media_type}/${c.id}" target="_blank" rel="noopener">${esc(c.title)}</a>
         <span class="ch">${c.media_type === "tv" ? "TV" : ""} ${role(c)}</span></div></li>`).join("");
   };
+  // re-filter on every keystroke; start with the full list
   $("filter").oninput = (e) => draw(e.target.value);
   draw("");
 }

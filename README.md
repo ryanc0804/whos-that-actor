@@ -1,7 +1,59 @@
 # Who's That Actor?
 
 CAP 5415 term project. Paste a TV/movie screenshot and, for each face, get the most likely actors
-and what else they've been in.
+and what else they've been in, plus the show or movie the frame most likely comes from.
+The report is `report/main.tex` (PDF: `5569066-CannonRyan-Project.pdf`).
+
+## Quick start
+
+```bash
+uv sync                                    # Python 3.12 + all inference dependencies
+# unzip wta-data.zip here (see "Data and trained models"), then:
+uv run wta serve                           # web app -> http://127.0.0.1:8780
+uv run wta identify screenshot.png         # same pipeline on the command line
+uv run pytest                              # unit tests (no data needed)
+```
+
+## Requirements
+
+- **Python 3.12** and **[uv](https://docs.astral.sh/uv/)**, which installs everything else at the exact
+  versions in `uv.lock`.
+- **Libraries** (declared in `pyproject.toml`):
+  - inference: `insightface` (SCRFD face detection, ArcFace embeddings), `onnxruntime-gpu` (runs the
+    face models and the scene classifier; falls back to CPU without CUDA), `opencv-python-headless`,
+    `numpy`, `tqdm`;
+  - TMDb client, used only to build the data: `requests`, `python-dotenv`;
+  - web app: `fastapi`, `uvicorn`, `python-multipart`;
+  - training the scene classifier (`train` extra): `torch`, `torchvision`, `onnxscript`;
+  - tests: `pytest`, `httpx`; figures for the report: `matplotlib`.
+- **Hardware:** a CPU is enough to run the app and `wta identify`. Training the scene classifier needs
+  an NVIDIA GPU (trained on an RTX 5060 Ti, 16 GB: about 47 minutes for the final model).
+- **TMDb API token** (free): only to rebuild the data, not to run the app with the prebuilt files.
+
+## Data and trained models
+
+Datasets are not included: they are TMDb images, and the code downloads and rebuilds them. To run the
+system without rebuilding, download the prebuilt files, `wta-data.zip` (about 360 MB, from the link given
+with the submission), and unzip it in the repository root:
+
+```
+data/gallery/gallery.npz        2,867 actor templates + photo embeddings (27 MB)
+data/gallery/people.json        their names, TMDb photos and credits (30 MB)
+data/scene/model/model.onnx     scene -> show classifier, RegNetY-16GF (325 MB)
+data/scene/model/classes.json   its 200 shows, softmax temperature and preprocessing
+```
+
+To rebuild everything from TMDb instead (token in `.env`; times on a desktop with an RTX 5060 Ti):
+
+```bash
+uv run wta gallery --popular 2000 --tv 50       # actor gallery (~75 min on a laptop CPU)
+uv run wta scene-data                            # 33,089 stills/backdrops of 230 shows, split by episode
+uv sync --extra gpu --extra train
+uv run wta scene-train --arch regnet_y_16gf --epochs 10 --batch 16 --lr 5e-5 --mix 0.5 --min-scale 0.3
+uv run wta show-eval && uv run wta show-eval --tune-prior   # show inference: tunes the scene weight and prior
+uv run wta eval                                  # face matching: held-out photos + TV stills, failure sheets
+uv run --with matplotlib python report/make_figures.py      # report figures
+```
 
 ## Setup
 
@@ -100,7 +152,8 @@ aren't biased toward the model's answers.
 | `src/wta/evaluate.py` | `wta eval`: face matcher on held-out photos, TMDb stills (credit consistency), the labeled test set |
 | `src/wta/app/` | web app (FastAPI + one static page) and `wta bundle` for Hugging Face Spaces |
 | `deploy/` | Space Dockerfile and Space card |
-| `report/` | course report (`main.tex`, course template layout, for Overleaf) + `make_figures.py` (`uv run --with matplotlib python report/make_figures.py`) |
+| `report/` | course report (`main.tex` + `references.bib`, course template layout) + `make_figures.py` (`uv run --with matplotlib python report/make_figures.py`) |
+| `tests/` | unit tests: matching, show inference, scene preprocessing, web app routes (`uv run pytest`) |
 | `src/wta/scene/` | scene → show classifier: TMDb dataset (`data.py`), training (`train.py`), ONNX inference (`infer.py`) |
 | `src/wta/labeler/` | test-set labeling tool (FastAPI + one static page) |
 | `src/wta/cli.py` | `wta` command |
@@ -132,7 +185,7 @@ aren't biased toward the model's answers.
       |---|---|---|---|---|---|
       | ConvNeXt-T, ImageNet | 31.0% | 50.0% | 28.7% | 16% (79%) | 3.6% |
       | + stochastic depth, CutMix/MixUp, wider crops | 32.4% | 54.2% | 30.0% | 18% (81%) | 4.1% |
-      | **RegNetY-16GF, SWAG→ImageNet** (default) | **46.3%** | **68.3%** | **43.8%** | 37% (79%) | 9.2% |
+      | **RegNetY-16GF, SWAG** (ImageNet linear head) (default) | **46.3%** | **68.3%** | **43.8%** | 37% (79%) | 9.2% |
 
       Pretraining data mattered far more than regularization. The most confused pairs are shows
       that share sets, crews or a look: True Blood→Vampire Diaries, Better Call Saul→Breaking Bad,
@@ -227,7 +280,8 @@ estimates precision. It errs low when the right actor is uncredited (extras, mis
 | 0.34 | 98.8% | 33.4% | 97.7% |
 
 Only 38% of faces have a credited top match at all: many are extras, background faces or actors outside
-the gallery, which is what the threshold is for. Failure analysis (test faces):
+the gallery, which is what the threshold is for. Failure analysis (test faces, at 0.285, the
+threshold with 90% precision on val):
 
 - **Size** is the main factor. Accepted: 10% of faces under 20 px, 42% at 28–40 px, 58% at 80+ px;
   precision of what's accepted stays 87–93% at every size, so the threshold adapts.

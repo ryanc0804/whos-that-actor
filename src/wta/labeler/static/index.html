@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <title>Test set labeler · Who's That Actor?</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Styles: the same dark theme as the web app -->
 <style>
   :root {
     --bg: #111317; --panel: #181b21; --panel2: #1f232a; --line: #2c313a; --text: #e7e9ee;
@@ -108,7 +109,9 @@
 </style>
 </head>
 <body>
+<!-- App shell: a header row, then three columns (screenshot list, screenshot, labeling panel) -->
 <div class="app">
+  <!-- Header: show picker (search box, or the chosen show as a chip), season, episode, progress counts -->
   <header>
     <h1>Who's That Actor? · test set</h1>
     <div class="field">Show
@@ -122,7 +125,9 @@
     <div class="field">Episode <input id="episode" class="num" type="number" min="1"></div>
     <div class="stats" id="stats"></div>
   </header>
+  <!-- The three columns -->
   <div class="body">
+    <!-- Left: add screenshots, then the screenshot list, newest first (renderThumbs) -->
     <aside>
       <div class="addbox">
         Paste a screenshot (<kbd>Ctrl</kbd>+<kbd>V</kbd>), drop files, or
@@ -130,40 +135,95 @@
       </div>
       <div class="thumbs" id="thumbs"></div>
     </aside>
+    <!-- Center: the open screenshot with its face boxes (render) -->
     <main id="main"></main>
+    <!-- Right: labels for the selected face, cast list and screenshot tools (render), or the help -->
     <div class="panel" id="panel"></div>
   </div>
 </div>
 
+<!-- Page logic: talks to the labeler's JSON API (labeler/server.py) -->
 <script>
+// ---------------------------------------------------------------- setup
+// TMDb image CDN prefix: append a size ("w92", "w185") and the file path from the API
 const TMDB = "https://image.tmdb.org/t/p/";
+/**
+ * First element matching a CSS selector.
+ * @param {string} s - Selector, e.g. "#stats".
+ * @returns {Element|null} The element.
+ */
 const $ = (s) => document.querySelector(s);
+/**
+ * Escape text for insertion into HTML (& < > " ').
+ * @param {*} s - Any value; null and undefined become "".
+ * @returns {string} The escaped text.
+ */
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+/**
+ * HTML for a TMDb photo, or an empty placeholder when there is none.
+ * @param {?string} p - TMDb file path (e.g. "/abc.jpg"), or null.
+ * @param {string} [size="w185"] - TMDb image size.
+ * @returns {string} An <img> tag or a placeholder div.
+ */
 const photo = (p, size = "w185") => p ? `<img loading="lazy" src="${TMDB}${size}${p}">` : `<div class="noimg"></div>`;
 
+// ---------------------------------------------------------------- state
+// state = the /api/state response: images (screenshot summaries, oldest first), stats, tags
 let state = { images: [], stats: {}, tags: [] };
 let cur = null;            // { record, suggestions }
 let sel = 0;               // selected face index
 let ctx = { show: null, season: null, episode: null };   // show context for the current image / new uploads
+// cast list of the show context (from /api/cast), the "media:id:season:episode" key it was loaded
+// for, and the cast filter text
 let cast = [];
 let castKey = "";
 let castFilter = "";
+// number of uploads in progress (shows "Detecting faces…"); lastFaceKey = "imageId:faceIndex" last
+// shown in the panel, to reset its scroll only when the face changes
 let busy = 0;
 let lastFaceKey = "";
 
+/**
+ * Call a JSON route of the labeler's API.
+ * @param {string} path - URL path, with query string.
+ * @param {RequestInit} [opts={}] - fetch options (method, headers, body).
+ * @returns {Promise<*>} The parsed JSON response.
+ * @throws {Error} With the response text (or status text) when the status is not 2xx.
+ */
 async function api(path, opts = {}) {
   const r = await fetch(path, opts);
   if (!r.ok) throw new Error((await r.text()) || r.statusText);
   return r.json();
 }
+/**
+ * Show a short message at the bottom of the page.
+ * @param {string} msg - The text.
+ * @param {number} [ms=2600] - How long to show it, in milliseconds.
+ */
 function toast(msg, ms = 2600) {
   const t = document.createElement("div"); t.className = "toast"; t.textContent = msg;
   document.body.append(t); setTimeout(() => t.remove(), ms);
 }
+/**
+ * Progress dot color for a screenshot: green when every face is labeled, amber when some are, grey
+ * when none are or it has no faces.
+ * @param {Object} s - Screenshot summary from /api/state (n_faces, n_done).
+ * @returns {string} A CSS color.
+ */
 const statusColor = (s) => s.n_faces === 0 ? "#555c68" : s.n_done === s.n_faces ? "var(--ok)" : s.n_done ? "var(--warn)" : "#555c68";
+/**
+ * Show label for a screenshot, e.g. "The Bear S2E3", or "No show set".
+ * @param {Object} r - Screenshot record or summary (show, season, episode).
+ * @returns {string} The label (not HTML-escaped).
+ */
 const showLabel = (r) => r.show ? `${r.show.name}${r.season != null ? ` S${r.season}` : ""}${r.episode != null ? `E${r.episode}` : ""}` : "No show set";
 
 // ---------------------------------------------------------------- loading
+/**
+ * Reload the screenshot summaries and progress counts (/api/state), then redraw the header counts
+ * and the screenshot list.
+ * @returns {Promise<void>}
+ */
 async function loadState() {
   state = await api("/api/state");
   const s = state.stats;
@@ -172,17 +232,32 @@ async function loadState() {
   renderThumbs();
 }
 
+/**
+ * Open a screenshot: load its record and suggestions, take over its show context, load that cast
+ * and render.
+ * @param {string} id - Screenshot id.
+ * @param {boolean} [keepFace=false] - Keep the selected face (after an edit) instead of jumping to
+ *   the first unlabeled one.
+ * @returns {Promise<void>}
+ */
 async function openImage(id, keepFace = false) {
   cur = await api(`/api/images/${id}`);
   const r = cur.record;
+  // select the first unlabeled face (face 0 if all are labeled), unless keepFace
   if (!keepFace) sel = Math.max(0, r.faces.findIndex((f) => f.status === null));
   if (sel >= r.faces.length) sel = 0;
+  // the header's show, season and episode follow the open screenshot
   ctx = { show: r.show, season: r.season, episode: r.episode };
   renderHeader();
   await loadCast();
   render();
 }
 
+/**
+ * Load the cast list for the show context (ctx), unless it is already loaded for the same show,
+ * season and episode. The episode is only sent with a season, since the server needs both.
+ * @returns {Promise<void>}
+ */
 async function loadCast() {
   const key = ctx.show ? `${ctx.show.media}:${ctx.show.id}:${ctx.season ?? ""}:${ctx.episode ?? ""}` : "";
   if (key === castKey) return;
@@ -195,6 +270,10 @@ async function loadCast() {
 }
 
 // ---------------------------------------------------------------- rendering
+/**
+ * Draw the header's show context: the chosen show as a chip with a clear button (the search box is
+ * hidden while a show is set), and the season and episode fields (disabled for movies).
+ */
 function renderHeader() {
   $("#showChip").innerHTML = ctx.show
     ? `<span class="chip">${esc(ctx.show.name)} <span style="opacity:.7">${ctx.show.media === "movie" ? "movie" : "TV"} ${esc(ctx.show.year || "")}</span><button title="Clear" onclick="setShow(null)">×</button></span>`
@@ -205,6 +284,10 @@ function renderHeader() {
   $("#season").disabled = $("#episode").disabled = ctx.show?.media === "movie";
 }
 
+/**
+ * Draw the screenshot list, newest first: thumbnail, show label, and a progress dot with
+ * "done/total faces". Clicking an entry opens that screenshot.
+ */
 function renderThumbs() {
   $("#thumbs").innerHTML = [...state.images].reverse().map((s) => `
     <div class="thumb ${cur?.record.id === s.id ? "sel" : ""}" onclick="openImage('${s.id}')">
@@ -214,6 +297,10 @@ function renderThumbs() {
     </div>`).join("");
 }
 
+/**
+ * Draw the center and right columns for the open screenshot: the image with one box per face, the
+ * face panel and the screenshot tools. Without an open screenshot, show the start text and the help.
+ */
 function render() {
   renderThumbs();
   const main = $("#main"), panel = $("#panel");
@@ -224,6 +311,7 @@ function render() {
     panel.innerHTML = helpHtml();
     return;
   }
+  // one box per face, placed in percent of the image size and labeled with its number and label
   const r = cur.record;
   const boxes = r.faces.map((f, i) => {
     const [x1, y1, x2, y2] = f.bbox;
@@ -231,21 +319,37 @@ function render() {
     const label = f.status === "actor" ? f.name : f.status === "extra" ? "extra" : f.status === "unsure" ? "?" : f.status === "not_face" ? "not a face" : "";
     return `<div class="box ${f.status ?? ""} ${i === sel ? "sel" : ""}" style="${st}" onclick="selectFace(${i})"><span class="tag">${i + 1}${label ? " · " + esc(label) : ""}</span></div>`;
   }).join("");
+  // the face crop is drawn when the image loads (onload), or at the end of render() if it is cached
   main.innerHTML = `<div class="stage"><img id="shot" src="/api/images/${r.id}/file" onload="drawCrop()">${boxes}</div>`
     + (busy ? `<div class="busy">Detecting faces…</div>` : "");
   panel.innerHTML = r.faces.length ? facePanel() + imagePanel() : `<div class="note">No faces were detected in this screenshot.</div>` + imagePanel();
+  // scroll the panel back to the top only when another face is shown, not after every save
   const faceKey = r.id + ":" + sel;
   if (faceKey !== lastFaceKey) { panel.scrollTop = 0; lastFaceKey = faceKey; }
+  // the panel's HTML was replaced: re-attach the cast filter, refill the cast list, redraw the crop
   const cf = $("#castFilter");
   if (cf) cf.oninput = (e) => { castFilter = e.target.value; renderCastList(); };
   renderCastList();
   drawCrop();
 }
 
+/**
+ * HTML of the panel for the selected face: crop, size and detector score, current label, the
+ * Extra / Can't tell / Not a face buttons, the model's suggestions, the difficulty tags, the cast
+ * list (filled by renderCastList) and a TMDb person search.
+ * @returns {string} The HTML.
+ */
 function facePanel() {
   const r = cur.record, f = r.faces[sel], sugg = suggestionsFor(sel);
   const statusText = f.status === "actor" ? esc(f.name) : f.status === "extra" ? "Extra / uncredited"
     : f.status === "unsure" ? "Can't tell" : f.status === "not_face" ? "Not a face" : `<span style="color:var(--warn)">Unlabeled</span>`;
+  /**
+   * A status button with its keyboard shortcut, outlined when the face already has that status.
+   * @param {string} s - Status ("extra", "unsure" or "not_face").
+   * @param {string} text - Button text.
+   * @param {string} key - Shortcut shown on the button.
+   * @returns {string} The button's HTML.
+   */
   const btn = (s, text, key) => `<button onclick="setStatus('${s}')" ${f.status === s ? 'style="border-color:var(--accent)"' : ""}>${text} <span class="key">${key}</span></button>`;
   return `
   <section class="faceinfo">
@@ -274,6 +378,10 @@ function facePanel() {
   </section>`;
 }
 
+/**
+ * HTML of the screenshot tools: missed-faces counter, notes, delete button and the key help.
+ * @returns {string} The HTML.
+ */
 function imagePanel() {
   const r = cur.record;
   return `<section class="imgtools"><h3>This screenshot</h3>
@@ -283,17 +391,35 @@ function imagePanel() {
     <div class="row"><button class="danger" id="delBtn" onclick="deleteImage(this)">Delete screenshot</button></div>
     <div class="help">${helpKeys()}</div></section>`;
 }
+/**
+ * HTML of the keyboard shortcut help.
+ * @returns {string} The HTML.
+ */
 const helpKeys = () => `<kbd>1</kbd>–<kbd>3</kbd> pick suggestion · <kbd>E</kbd> extra · <kbd>U</kbd> can't tell · <kbd>F</kbd> not a face<br>
   <kbd>Tab</kbd> next face · <kbd>[</kbd> <kbd>]</kbd> previous / next screenshot`;
+/**
+ * HTML of the "How it works" help, shown while no screenshot is open.
+ * @returns {string} The HTML.
+ */
 const helpHtml = () => `<section><h3>How it works</h3><div class="help">
   1. Search for the show (or movie) at the top. Add the season and episode if you know them; the episode's guest stars then show up first.<br>
   2. Paste or drop screenshots. Each one inherits the show you have selected.<br>
   3. For each boxed face, click the actor in the cast list. Use <b>Extra</b> for uncredited background people and <b>Can't tell</b> when you genuinely don't know.<br>
   4. Tick what makes a face hard (side profile, dark, blur…). These tags drive the failure analysis.<br><br>${helpKeys()}</div></section>`;
 
+// ---------------------------------------------------------------- suggestions and cast list
 const MIN_SUGGEST = 0.2;   // below this the "suggestion" is noise (different people score ~0)
+/**
+ * The model's suggestions for a face, without those below MIN_SUGGEST.
+ * @param {number} i - Face index.
+ * @returns {Array<Object>} Up to 3 {id, name, score, profile_path}, most similar first.
+ */
 const suggestionsFor = (i) => (cur?.suggestions[i] || []).filter((m) => m.score >= MIN_SUGGEST);
 
+/**
+ * Fill the cast list: cast members whose name or character contains the filter text (at most 150),
+ * with "this episode" and "not in gallery" badges. Clicking one assigns them to the selected face.
+ */
 function renderCastList() {
   const el = $("#castList"); if (!el || !cur) return;
   const f = cur.record.faces[sel];
@@ -308,6 +434,11 @@ function renderCastList() {
     </div>`).join("") || `<div class="note">No cast members match.</div>`;
 }
 
+/**
+ * Draw the selected face into the panel's canvas: a square 1.5 times the box's longer side,
+ * centered on the face, on black where it runs off the image. Does nothing until the canvas and
+ * the image exist and the image has loaded.
+ */
 function drawCrop() {
   const cv = $("#crop"), img = $("#shot");
   if (!cv || !img || !img.complete || !cur?.record.faces[sel]) return;
@@ -319,44 +450,88 @@ function drawCrop() {
 }
 
 // ---------------------------------------------------------------- actions
+/**
+ * Select a face and redraw.
+ * @param {number} i - Face index.
+ */
 function selectFace(i) { sel = i; render(); }
 
+/**
+ * Save changes to the open screenshot (PUT /api/images/{id}) and keep the returned record; the
+ * sidebar counts are refreshed in the background (not awaited).
+ * @param {Object} body - Fields to change: show, season, episode, missed_faces, notes, and/or
+ *   faces {index: {status, person_id, name, tags}}.
+ * @returns {Promise<void>}
+ */
 async function saveImage(body) {
   const res = await api(`/api/images/${cur.record.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   cur.record = res.record;
   loadState();
 }
 
+/**
+ * The next face after the selected one (wrapping around) that has no label yet.
+ * @returns {number} Its index, or the selected index when every face is labeled.
+ */
 function nextUnlabeled() {
   const fs = cur.record.faces;
   for (let k = 1; k <= fs.length; k++) { const j = (sel + k) % fs.length; if (fs[j].status === null) return j; }
   return sel;
 }
 
+/**
+ * Label the selected face as this actor, then move to the next unlabeled face.
+ * @param {number} id - TMDb person id.
+ * @param {string} name - Actor name (stored with the label).
+ * @returns {Promise<void>}
+ */
 async function assign(id, name) {
   await saveImage({ faces: { [sel]: { person_id: id, name } } });
   sel = nextUnlabeled(); render();
 }
+/**
+ * Set the selected face's status, or clear it when the face already has that status (a toggle).
+ * After setting one, move to the next unlabeled face.
+ * @param {string} s - "extra", "unsure" or "not_face".
+ * @returns {Promise<void>}
+ */
 async function setStatus(s) {
   const f = cur.record.faces[sel];
   await saveImage({ faces: { [sel]: { status: f.status === s ? null : s } } });
   if (cur.record.faces[sel].status !== null) sel = nextUnlabeled();
   render();
 }
+/**
+ * Add or remove a difficulty tag on the selected face.
+ * @param {string} t - Tag name (one of state.tags).
+ * @returns {Promise<void>}
+ */
 async function toggleTag(t) {
   const tags = new Set(cur.record.faces[sel].tags);
   tags.has(t) ? tags.delete(t) : tags.add(t);
   await saveImage({ faces: { [sel]: { tags: [...tags] } } }); render();
 }
+/**
+ * Change the open screenshot's count of faces the detector missed (never below 0).
+ * @param {number} d - +1 or -1.
+ * @returns {Promise<void>}
+ */
 async function setMissed(d) {
   await saveImage({ missed_faces: Math.max(0, (cur.record.missed_faces || 0) + d) }); render();
 }
+/**
+ * Delete the open screenshot on a second click within 5 s, then open the next newer screenshot (or
+ * the newest one if the deleted one was the newest), or the start screen if none is left.
+ * @param {HTMLButtonElement} btn - The delete button (it holds the "armed" state).
+ * @returns {Promise<void>}
+ */
 async function deleteImage(btn) {
   if (!btn.dataset.armed) {   // two clicks, no modal dialog
     btn.dataset.armed = "1"; btn.textContent = "Click again to delete (and its labels)";
     setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = "Delete screenshot"; } }, 5000);
     return;
   }
+  // second click: remember the position in the list, delete, reload, open the neighbor
   const id = cur.record.id;
   const ix = state.images.findIndex((s) => s.id === id);
   await api(`/api/images/${id}`, { method: "DELETE" });
@@ -367,6 +542,12 @@ async function deleteImage(btn) {
   toast("Screenshot deleted");
 }
 
+/**
+ * Search TMDb for a person and list the results under the search box; clicking one assigns them
+ * to the selected face.
+ * @param {string} q - Name to search for.
+ * @returns {Promise<void>}
+ */
 async function searchPerson(q) {
   if (!q.trim()) return;
   const res = await api(`/api/search/person?q=${encodeURIComponent(q)}`);
@@ -374,24 +555,40 @@ async function searchPerson(q) {
     ${photo(p.profile_path)}<div><div class="n">${esc(p.name)}</div><div class="c">${esc(p.character)}</div></div><div></div></div>`).join("") || `<div class="note">Nobody found.</div>`;
 }
 
+/**
+ * Set or clear the show context (season and episode are reset). With a screenshot open the show is
+ * saved to it and the screenshot is reloaded (new cast and suggestions); otherwise it applies to
+ * the next uploads.
+ * @param {?Object} show - {media, id, name, year}, or null to clear it.
+ * @returns {Promise<void>}
+ */
 async function setShow(show) {
   ctx.show = show; ctx.season = null; ctx.episode = null;
   renderHeader();
   if (cur) await saveImage({ show, season: null, episode: null }).then(() => openImage(cur.record.id, true));
   else { await loadCast(); render(); }
+  // after clearing, put the cursor in the search box (once it is visible again)
   if (!show) setTimeout(() => $("#showSearch").focus(), 0);
 }
+/**
+ * Read the season and episode fields into the show context; save them to the open screenshot and
+ * reload it, or only reload the cast when no screenshot is open.
+ * @returns {Promise<void>}
+ */
 async function setSeasonEp() {
   ctx.season = $("#season").value === "" ? null : +$("#season").value;
   ctx.episode = $("#episode").value === "" ? null : +$("#episode").value;
   if (cur) { await saveImage({ season: ctx.season, episode: ctx.episode }); await openImage(cur.record.id, true); }
   else await loadCast();
 }
+// a change to either field (on Enter or when it loses focus) is saved
 $("#season").onchange = setSeasonEp;
 $("#episode").onchange = setSeasonEp;
 
 // show search box
+// debounce timer, current search results, index of the highlighted result
 let showTimer = null, showOpts = [], showActive = 0;
+// search 250 ms after the last keystroke; an empty box closes the results
 $("#showSearch").oninput = (e) => {
   clearTimeout(showTimer);
   const q = e.target.value.trim();
@@ -401,6 +598,10 @@ $("#showSearch").oninput = (e) => {
     renderShowOpts();
   }, 250);
 };
+/**
+ * Draw the show search results (poster, title, TV/Movie, year) with the active one highlighted.
+ * Results are picked on mousedown, before the search box's blur closes the list.
+ */
 function renderShowOpts() {
   const el = $("#showResults");
   el.hidden = !showOpts.length;
@@ -408,11 +609,16 @@ function renderShowOpts() {
     ${o.poster_path ? `<img src="${TMDB}w92${o.poster_path}">` : `<img>`}
     <div><div>${esc(o.name)}</div><div class="meta">${o.media === "tv" ? "TV" : "Movie"} · ${esc(o.year || "?")}</div></div></div>`).join("");
 }
+/**
+ * Choose a search result: close the list, clear the box, and make it the show context.
+ * @param {number} i - Index into showOpts.
+ */
 function pickShow(i) {
   const o = showOpts[i];
   $("#showResults").hidden = true; $("#showSearch").value = "";
   setShow({ media: o.media, id: o.id, name: o.name, year: o.year });
 }
+// while the results are open: arrow keys move the highlight, Enter picks, Escape closes
 $("#showSearch").onkeydown = (e) => {
   if ($("#showResults").hidden) return;
   if (e.key === "ArrowDown") { showActive = Math.min(showActive + 1, showOpts.length - 1); renderShowOpts(); e.preventDefault(); }
@@ -420,16 +626,27 @@ $("#showSearch").onkeydown = (e) => {
   if (e.key === "Enter") pickShow(showActive);
   if (e.key === "Escape") $("#showResults").hidden = true;
 };
+// close the results when the box loses focus (after a short delay)
 $("#showSearch").onblur = () => setTimeout(() => ($("#showResults").hidden = true), 150);
 
 // ---------------------------------------------------------------- adding screenshots
+/**
+ * Upload screenshots one at a time (POST /api/images) with the current show context, then reload
+ * the list and open the last one added. Non-image files are skipped; duplicates and failures are
+ * reported in a toast.
+ * @param {FileList|Array<File>} files - The pasted, dropped or chosen files.
+ * @returns {Promise<void>}
+ */
 async function upload(files) {
   const imgs = [...files].filter((f) => f.type.startsWith("image/"));
   if (!imgs.length) return;
   if (!ctx.show) toast("Tip: pick the show first so the cast list loads. You can still set it afterwards.", 4000);
   let last = null;
+  // one at a time: the server runs face detection on each upload
   for (const file of imgs) {
+    // show "Detecting faces…" over the open screenshot (render() adds it while busy > 0), or on its own
     busy++; if (cur) render(); else { $("#main").innerHTML = `<div class="busy">Detecting faces…</div>`; }
+    // the file plus the show context as form fields (the show as JSON)
     const fd = new FormData();
     fd.append("file", file, file.name || "pasted.png");
     if (ctx.show) fd.append("show", JSON.stringify(ctx.show));
@@ -445,12 +662,16 @@ async function upload(files) {
   await loadState();
   if (last) await openImage(last);
 }
+// paste: upload the images on the clipboard; in a text field a paste without files is left alone
 document.addEventListener("paste", (e) => {
   if (e.target.matches?.("input, textarea") && !e.clipboardData.files.length) return;
   const files = [...e.clipboardData.items].filter((i) => i.type.startsWith("image/")).map((i) => i.getAsFile());
   if (files.length) { e.preventDefault(); upload(files); }
 });
+// "browse": upload the chosen files, then reset the input so the same file can be chosen again
 $("#fileInput").onchange = (e) => { upload(e.target.files); e.target.value = ""; };
+// drag and drop anywhere: dragDepth counts the nested dragenter/dragleave events so the overlay
+// only goes away when the drag really leaves the window; preventDefault on dragover allows the drop
 let dragDepth = 0;
 window.addEventListener("dragenter", (e) => { if (e.dataTransfer.types.includes("Files")) { dragDepth++; document.body.classList.add("dropping"); } });
 window.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("dropping"); } });
@@ -458,6 +679,9 @@ window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", (e) => { e.preventDefault(); dragDepth = 0; document.body.classList.remove("dropping"); upload(e.dataTransfer.files); });
 
 // ---------------------------------------------------------------- keyboard
+// shortcuts, ignored while typing in a field or with Ctrl/Cmd/Alt held: [ ] previous / next
+// screenshot in list order, Tab / Shift+Tab next / previous face, E extra, U can't tell,
+// F not a face, 1-3 accept a suggestion
 document.addEventListener("keydown", (e) => {
   if (e.target.matches("input, textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key.toLowerCase();
@@ -468,6 +692,7 @@ document.addEventListener("keydown", (e) => {
     if (ix >= 0 && list[j]) openImage(list[j].id);
     return;
   }
+  // the face shortcuts need an open screenshot with faces
   if (!cur || !cur.record.faces.length) return;
   if (e.key === "Tab") { e.preventDefault(); sel = (sel + (e.shiftKey ? cur.record.faces.length - 1 : 1)) % cur.record.faces.length; render(); }
   else if (k === "e") setStatus("extra");
@@ -477,6 +702,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ---------------------------------------------------------------- start
+// on page load: fetch the list and open the newest screenshot, or show the start screen
 (async () => {
   await loadState();
   const last = state.images[state.images.length - 1];

@@ -1,3 +1,10 @@
+"""Tests for show inference and re-ranking (shows.py) on a small synthetic gallery.
+
+The gallery has N random actors whose credits are written by hand, and faces are FaceResults with
+made-up cosine score vectors, so each test controls exactly which actors a face could be and which
+titles they share.
+"""
+
 import json
 
 import numpy as np
@@ -9,11 +16,33 @@ N = 60  # gallery size; ids 1..N, rows 0..N-1
 
 
 def _credit(media, tid, title, episodes=None, popularity=10.0, self_=False):
+    """One credit in the format of tmdb.slim_credit (released in 2020).
+
+    Args:
+        media: "tv" or "movie".
+        tid: TMDb title id.
+        title: title name.
+        episodes: episode count (TV), None for movies.
+        popularity: TMDb popularity of the title (drives the title prior).
+        self_: mark it as a self/host appearance, which ShowIndex ignores.
+
+    Returns:
+        The credit dict.
+    """
     return {"media_type": media, "id": tid, "title": title, "character": "", "year": 2020,
             "episodes": episodes, "popularity": popularity, "poster_path": None, "self": self_}
 
 
 def _gallery(tmp_path, credits: dict[int, list[dict]]) -> Gallery:
+    """Write and load a gallery of N actors (ids 1..N) with random templates and the given credits.
+
+    Args:
+        tmp_path: pytest temporary folder for gallery.npz / people.json.
+        credits: person id -> list of credits (_credit); actors not listed have none.
+
+    Returns:
+        The loaded match.Gallery (each actor has one photo, equal to their template).
+    """
     rng = np.random.default_rng(0)
     ids = np.arange(1, N + 1)
     tpls = rng.normal(size=(N, 512)).astype(np.float32)
@@ -26,6 +55,17 @@ def _gallery(tmp_path, credits: dict[int, list[dict]]) -> Gallery:
 
 
 def _face(g: Gallery, scores_by_id: dict[int, float], k=5) -> FaceResult:
+    """A face with a hand-set score vector, as match.identify would return it.
+
+    Args:
+        g: the gallery.
+        scores_by_id: person id -> cosine score; every other actor gets 0.02 (a typical score for a
+            different person).
+        k: number of matches kept.
+
+    Returns:
+        FaceResult with the full score vector and its top-k matches by score.
+    """
     s = np.full(len(g), 0.02, np.float32)
     for pid, v in scores_by_id.items():
         s[g.row[pid]] = v
@@ -33,6 +73,7 @@ def _face(g: Gallery, scores_by_id: dict[int, float], k=5) -> FaceResult:
 
 
 def _base_credits():
+    """Credits shared by most tests (see the comment below); returns person id -> list of credits."""
     # show 1: actors 1, 2 as main cast. Procedural 9: actors 1, 2, 4 and 40 others, one episode each.
     # Movie 5: actors 3, 4.
     c = {i: [] for i in range(1, N + 1)}
@@ -48,6 +89,7 @@ def _base_credits():
 
 
 def test_shared_show_wins_and_reranks_ambiguous_face(tmp_path):
+    """Two faces whose actors share a show name it, and the ambiguous face is re-ranked to that cast."""
     g = _gallery(tmp_path, _base_credits())
     idx = ShowIndex(g)
     # face 0 is clearly actor 1; face 1 is between actor 2 (true, in Show One) and actor 3 (no shared title)
@@ -63,6 +105,7 @@ def test_shared_show_wins_and_reranks_ambiguous_face(tmp_path):
 
 
 def test_big_procedural_does_not_beat_a_small_shared_show(tmp_path):
+    """Dividing by W(t) keeps a large procedural cast from outscoring a small show both actors lead."""
     # actors 1 and 2 share both Show One (main cast) and the 43-actor Procedural (1 episode each)
     g = _gallery(tmp_path, _base_credits())
     inf = infer_shows([_face(g, {1: 0.7}), _face(g, {2: 0.7})], ShowIndex(g))
@@ -71,6 +114,7 @@ def test_big_procedural_does_not_beat_a_small_shared_show(tmp_path):
 
 
 def test_self_credits_are_ignored(tmp_path):
+    """Self credits (talk-show appearances) are not indexed, so they do not link two actors."""
     # actors 1 and 3 only share a talk show (self credits): no title should be confident
     g = _gallery(tmp_path, _base_credits())
     idx = ShowIndex(g)
@@ -82,8 +126,10 @@ def test_self_credits_are_ignored(tmp_path):
 
 
 def test_unreleased_titles_are_ignored(tmp_path):
+    """Titles with no year or a future year are left out of the index."""
     c = _base_credits()
     for i in (1, 2):
+        # dict | dict overrides the year of the default credit
         c[i].append(_credit("tv", 11, "Untitled Project") | {"year": None})
         c[i].append(_credit("movie", 12, "Next Year's Movie") | {"year": 2099})
     idx = ShowIndex(_gallery(tmp_path, c))
@@ -91,6 +137,7 @@ def test_unreleased_titles_are_ignored(tmp_path):
 
 
 def test_single_face_is_not_reranked(tmp_path):
+    """Without the scene, a lone face keeps its cosine ranking and gets no probability."""
     g = _gallery(tmp_path, _base_credits())
     face = _face(g, {3: 0.34, 2: 0.32})
     inf = infer_shows([face], ShowIndex(g))
@@ -113,6 +160,7 @@ def _scene(top: dict[str, float]) -> np.ndarray:
 
 
 def test_scene_reranks_a_single_face(tmp_path):
+    """With scene evidence for Show One, a single ambiguous face is re-ranked to Show One's actor."""
     g = _gallery(tmp_path, _base_credits())
     idx = ShowIndex(g, extra_titles=EXTRA)
     face = _face(g, {3: 0.34, 2: 0.32})  # actor 3 (Movie Five) slightly ahead of actor 2 (Show One)
@@ -123,6 +171,7 @@ def test_scene_reranks_a_single_face(tmp_path):
 
 
 def test_uninformative_scene_changes_nothing(tmp_path):
+    """A scene output equal to the class prior (p_s = q_s) leaves the title posterior unchanged."""
     # the classifier outputting its own training frequencies is no evidence: LR = 1 everywhere
     g = _gallery(tmp_path, _base_credits())
     idx = ShowIndex(g, extra_titles=EXTRA)
@@ -134,6 +183,7 @@ def test_uninformative_scene_changes_nothing(tmp_path):
 
 
 def test_scene_alone_names_a_show_without_gallery_cast(tmp_path):
+    """With no faces, a confident scene names a show that no gallery actor is credited in."""
     g = _gallery(tmp_path, _base_credits())
     idx = ShowIndex(g, extra_titles=EXTRA)
     assert idx.cast_size[idx.keys["tv:99"]] == 0 and "tv:1000" not in idx.keys
@@ -143,6 +193,7 @@ def test_scene_alone_names_a_show_without_gallery_cast(tmp_path):
 
 
 def test_confident_scene_cannot_veto_two_faces(tmp_path):
+    """Two faces that share a show outweigh a confident scene vote for a different show."""
     g = _gallery(tmp_path, _base_credits())
     idx = ShowIndex(g, extra_titles=EXTRA)
     inf = infer_shows([_face(g, {1: 0.7}), _face(g, {2: 0.7})], idx,
@@ -151,12 +202,14 @@ def test_confident_scene_cannot_veto_two_faces(tmp_path):
 
 
 def test_weak_faces_carry_little_evidence(tmp_path):
+    """Faces that are probably not in the gallery leave the posterior at the prior and are unknown."""
     # two faces far below the out score are mostly "not in gallery": the posterior stays at the prior
     g = _gallery(tmp_path, _base_credits())
     idx = ShowIndex(g)
     faces = [_face(g, {1: 0.12}), _face(g, {2: 0.12})]
     inf = infer_shows(faces, idx, p_other=0.5)
     assert abs(inf.p_other - 0.5) < 0.02
+    # expected posterior = prior: (1 - p_other) * normalized popularity prior
     prior = {m["key"]: 0.5 * np.exp(lp) for m, lp in zip(idx.meta, idx.log_prior)}
     assert all(abs(t.prob - prior[t.key]) < 0.02 for t in inf.titles)
     assert all(f.unknown for f in faces)
