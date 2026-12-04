@@ -28,7 +28,8 @@ between trained shows and everything else. Then
     P(t | faces, scene) ∝ prior(t) * LR_scene(t) * prod_i LR_i(t),     P(t0 | ...) ∝ P_OTHER
 
 with prior(t) ∝ (1 + TMDb popularity)^PRIOR_POWER. The trained shows are added to the title list
-even when no gallery actor is credited in them, so the scene alone can still name them.
+even when no gallery actor is credited in them, so the scene alone can still name them. When the
+user names the title (the app's show box), it gets HINT_WEIGHT of the prior instead (hinted_prior).
 
 Each face's actors are then re-scored by averaging over titles given everything except that face
 (the other faces and the scene; using the face's own evidence would count it twice):
@@ -64,6 +65,9 @@ PRIOR_POWER = 1.0  # title prior ∝ (1 + popularity) ** PRIOR_POWER (tuned: `wt
 N_CANDIDATES = 30  # actors per face that take part in title scoring
 MIN_FACES = 2  # without the scene, re-rank only when at least this many faces were found
 SCENE_ALPHA = 0.9  # weight of the scene classifier's likelihood ratio (tuned: `wta show-eval`)
+# share of the prior given to a title the user names (the app's show box); the usual prior keeps the
+# rest, so faces that clearly belong to another title can still outweigh the name
+HINT_WEIGHT = 0.99
 
 
 @dataclass
@@ -343,6 +347,37 @@ def scene_evidence(index: ShowIndex, probs: np.ndarray, keys: list[str], class_p
     ok = t >= 0  # classifier shows that are in the index
     out[t[ok]] = np.log((1 - alpha) + alpha * probs[ok] / q[ok])
     return out
+
+
+def hinted_prior(index: ShowIndex, key: str, weight: float = HINT_WEIGHT,
+                 p_other: float = P_OTHER) -> tuple[np.ndarray, float]:
+    """The title prior when the user names the title the screenshot is from.
+
+    The named title gets `weight` of the prior mass and the usual prior (index.log_prior over titles,
+    p_other for t0) shares the rest. That makes the name a strong hint rather than a rule: it decides
+    the title when the faces are ambiguous or fit several titles, but two or three faces that clearly
+    share a different title still outweigh it. Pass the result to infer_shows as log_prior and p_other.
+
+    Args:
+        index: the title index.
+        key: the named title, e.g. "tv:1402"; must be in the index.
+        weight: share of the prior given to the named title (HINT_WEIGHT).
+        p_other: the usual prior probability of t0 (P_OTHER).
+
+    Returns:
+        (log_prior, p_other): (T,) log prior over titles, normalized to sum to 1 as infer_shows expects,
+        and the new prior probability of t0.
+
+    Raises:
+        KeyError: if key is not in the index.
+    """
+    t = index.keys[key]
+    # the usual prior scaled to the share the name leaves over, plus the named title's share
+    prior = (1 - weight) * (1 - p_other) * np.exp(index.log_prior)
+    prior[t] += weight
+    p_other = (1 - weight) * p_other
+    # prior sums to 1 - p_other; infer_shows scales the titles' log prior by 1 - p_other itself
+    return np.log(prior / (1 - p_other)), p_other
 
 
 def _posterior(log_post: np.ndarray, log_t0: float) -> tuple[np.ndarray, float]:

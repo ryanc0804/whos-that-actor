@@ -6,7 +6,9 @@ posters load from TMDb's image CDN and filmographies come from the gallery's TMD
 TMDb API key is needed at runtime.
 
     GET  /                    the page
-    POST /api/identify        multipart "image" (+ optional "shows", "scene" = 0/1) -> faces + titles
+    POST /api/identify        multipart "image" (+ optional "shows", "scene" = 0/1 and "title", a
+                              title key the user named) -> faces + titles
+    GET  /api/titles?q=...    titles whose name contains q (the page's show box)
     GET  /api/person/{id}     one gallery actor's filmography
     GET  /api/health          what's loaded
 
@@ -16,8 +18,10 @@ uploaded images are decoded in memory and never written to disk.
 
 from __future__ import annotations
 
+import heapq
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 import cv2
@@ -45,6 +49,7 @@ class Pipeline:
             show is then guessed from the faces only).
         index: shows.ShowIndex over every title credited to a gallery actor, plus the classifier's shows.
         posters: "media_type:id" -> TMDb poster path, taken from the gallery's credits.
+        search: TitleSearch over the index's titles (GET /api/titles).
         lock: threading.Lock held while a request runs the models.
         load_seconds: How long loading took (reported by /api/health).
     """
@@ -73,10 +78,12 @@ class Pipeline:
             for c in p.get("credits", []):
                 if c.get("poster_path") and c.get("media_type") in ("tv", "movie"):
                     self.posters.setdefault(f"{c['media_type']}:{c['id']}", c["poster_path"])
+        self.search = TitleSearch(self.index.meta, self.index.cast_size, self.posters)
         self.lock = threading.Lock()
         self.load_seconds = round(time.perf_counter() - t, 1)
 
-    def run(self, img: np.ndarray, use_shows: bool = True, use_scene: bool = True) -> dict:
+    def run(self, img: np.ndarray, use_shows: bool = True, use_scene: bool = True,
+            title: str | None = None) -> dict:
         """Identify every face in one image and infer the likely title (the /api/identify response).
 
         Steps: detect and match the faces against the gallery (top 5 by cosine), run the scene
@@ -87,6 +94,9 @@ class Pipeline:
             img: BGR image (already decoded and downscaled by decode()).
             use_shows: Infer the title and re-rank the faces by it ("show context" switch on the page).
             use_scene: Also use the scene classifier for the title (only applies when use_shows is on).
+            title: Key of a title the user named ("tv:1402"), or None. It gets most of the title prior
+                (shows.hinted_prior), and even a single face is re-ranked by it. Must be in self.index;
+                only applies when use_shows is on.
 
         Returns:
             A JSON-ready dict:
@@ -102,10 +112,25 @@ class Pipeline:
                 p_other: P(none of these titles), or None when show inference did not run.
                 reranked: Whether the faces' matches were re-ranked by the title guess.
                 scene: The scene classifier's own top 3 ({key, title, year, prob}); empty if not used.
+                hint: The named title ({key, title, year, media_type}) if one was used, else None.
                 timing_ms: {faces: detection + matching, total: everything under the lock}.
         """
         from ..match import DEFAULT_THRESHOLD, identify
-        from ..shows import infer_shows, scene_evidence
+        from ..shows import (
+            MIN_FACES,
+            P_OTHER,
+            hinted_prior,
+            infer_shows,
+            scene_evidence,
+        )
+
+        # a named title replaces the popularity prior, and is evidence enough to re-rank a lone face
+        log_prior, p_other, min_faces, hint = None, P_OTHER, MIN_FACES, None
+        if use_shows and title:
+            log_prior, p_other = hinted_prior(self.index, title)
+            min_faces = 1
+            m = self.index.meta[self.index.keys[title]]
+            hint = {k: m[k] for k in ("key", "title", "year", "media_type")}
 
         t0 = time.perf_counter()
         # one request at a time through the models
@@ -122,7 +147,8 @@ class Pipeline:
                              for s in self.clf.top_k(probs, 3)]
             # show inference needs a face or the scene; it also re-ranks results' matches in place
             if use_shows and (results or scene is not None):
-                inf = infer_shows(results, self.index, k=5, scene=scene)
+                inf = infer_shows(results, self.index, k=5, scene=scene, log_prior=log_prior,
+                                  p_other=p_other, min_faces=min_faces)
         t_end = time.perf_counter()
 
         # ---- convert to JSON (outside the lock: no model calls below)
@@ -152,6 +178,7 @@ class Pipeline:
             "p_other": None if inf is None else round(inf.p_other, 4),
             "reranked": bool(inf and inf.reranked),
             "scene": scene_top,
+            "hint": hint,
             "timing_ms": {"faces": round(1000 * (t_faces - t0)), "total": round(1000 * (t_end - t0))},
         }
 
@@ -210,6 +237,79 @@ def acting_credits(person: dict) -> list[dict]:
     return out
 
 
+ARTICLES = {"the", "a", "an"}  # leading words a search may leave out ("walking dead")
+
+
+def _words(s: str) -> list[str]:
+    """Split a title or query into comparable words: case and accents ignored, apostrophes dropped
+    ("Grey's" -> "greys") and any other punctuation treated as a space ("Spider-Man" -> spider, man).
+
+    Args:
+        s: A title or search text.
+
+    Returns:
+        The words, lowercase, letters and digits only.
+    """
+    # NFKD splits accented letters into letter + combining mark; the marks are then dropped
+    s = "".join(ch for ch in unicodedata.normalize("NFKD", s.casefold()) if not unicodedata.combining(ch))
+    s = s.replace("'", "").replace("’", "")
+    return "".join(ch if ch.isalnum() else " " for ch in s).split()
+
+
+class TitleSearch:
+    """Find titles in the show index by name, for the page's show box (GET /api/titles).
+
+    Names are compared with spaces and punctuation removed, so "spiderman", "spider man" and
+    "Spider-Man" all match, and a leading "The"/"A"/"An" may be left out. Results come exact matches
+    first, then titles that start with the query, then titles that contain it, each group most popular
+    first.
+    """
+
+    def __init__(self, meta: list[dict], cast_size, posters: dict[str, str]):
+        """Precompute each title's search keys.
+
+        Args:
+            meta: shows.ShowIndex.meta (key, media_type, id, title, year, popularity per title).
+            cast_size: ShowIndex.cast_size, gallery actors credited in each title (shown in results).
+            posters: title key -> TMDb poster path (Pipeline.posters).
+        """
+        self.meta, self.cast_size, self.posters = meta, cast_size, posters
+        # per title: (all words joined, the same without a leading article)
+        self.names = []
+        for m in meta:
+            w = _words(m["title"] or "")
+            core = w[1:] if len(w) > 1 and w[0] in ARTICLES else w
+            self.names.append(("".join(w), "".join(core)))
+
+    def __call__(self, q: str, limit: int = 8) -> list[dict]:
+        """Search titles by name.
+
+        Args:
+            q: What the user typed; fewer than 2 letters or digits returns nothing.
+            limit: Most results to return.
+
+        Returns:
+            Up to limit dicts {key, title, year, media_type, cast (gallery actors credited in it),
+            poster_path}, best match first.
+        """
+        q = "".join(_words(q))
+        if len(q) < 2:
+            return []
+        hits = []
+        for t, (full, core) in enumerate(self.names):
+            if q not in full:  # core is a suffix of full, so this covers both
+                continue
+            # 0 = exact (with or without the article), 1 = starts with q, 2 = contains q
+            tier = 0 if q in (full, core) else 1 if full.startswith(q) or core.startswith(q) else 2
+            hits.append((tier, -(self.meta[t]["popularity"] or 0.0), t))
+        out = []
+        for _, _, t in heapq.nsmallest(limit, hits):
+            m = self.meta[t]
+            out.append({"key": m["key"], "title": m["title"], "year": m["year"], "media_type": m["media_type"],
+                        "cast": int(self.cast_size[t]), "poster_path": self.posters.get(m["key"])})
+        return out
+
+
 def decode(raw: bytes) -> np.ndarray:
     """Decode an uploaded image and downscale it so its longer side is at most MAX_SIDE.
 
@@ -238,7 +338,7 @@ def create_app(pipeline: Pipeline | None = None) -> FastAPI:
 
     Args:
         pipeline: The models to serve. None loads the real Pipeline; tests pass a stub with the same
-            attributes (gallery, index, clf, load_seconds) and methods (run, person).
+            attributes (gallery, index with .keys, clf, load_seconds, search) and methods (run, person).
 
     Returns:
         The FastAPI application (interactive API docs are turned off).
@@ -263,26 +363,45 @@ def create_app(pipeline: Pipeline | None = None) -> FastAPI:
                 "scene_classifier": pipe.clf is not None, "load_seconds": pipe.load_seconds}
 
     @app.post("/api/identify")
-    def identify_route(image: UploadFile = File(...), shows: int = Form(1), scene: int = Form(1)):
+    def identify_route(image: UploadFile = File(...), shows: int = Form(1), scene: int = Form(1),
+                       title: str = Form("")):
         """POST /api/identify: identify the faces in an uploaded screenshot.
 
         Args:
             image: Multipart file field with the screenshot (at most MAX_BYTES).
             shows: Form field, 1 (default) to infer the show and re-rank by it, 0 for faces only.
             scene: Form field, 1 (default) to use the scene classifier for the show guess, 0 to skip it.
+            title: Form field, the key of a title the user named ("tv:1402", from /api/titles), or ""
+                (default) for none.
 
         Returns:
             The Pipeline.run dict (image size, faces with their top-5 matches, likely titles, p_other,
-            reranked, scene top 3, timing).
+            reranked, scene top 3, hint, timing).
 
         Raises:
-            HTTPException: 413 if the file is over 20 MB, 400 if it is not a readable image.
+            HTTPException: 413 if the file is over 20 MB, 400 if it is not a readable image or the title
+                is not one the app knows.
         """
+        if title and title not in pipe.index.keys:
+            raise HTTPException(400, "unknown title (pick one from /api/titles)")
         # read one byte past the limit: if it arrives, the file is too large
         raw = image.file.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
             raise HTTPException(413, "image over 20 MB")
-        return pipe.run(decode(raw), use_shows=bool(shows), use_scene=bool(scene))
+        return pipe.run(decode(raw), use_shows=bool(shows), use_scene=bool(scene), title=title or None)
+
+    @app.get("/api/titles")
+    def titles(q: str = "", limit: int = 8):
+        """GET /api/titles?q=...: titles the app knows whose name contains q (the show box).
+
+        Args:
+            q: Query parameter, the text typed so far (at least 2 letters or digits).
+            limit: Query parameter, most results to return (capped at 20).
+
+        Returns:
+            A list of {key, title, year, media_type, cast, poster_path} (TitleSearch), best match first.
+        """
+        return pipe.search(q[:100], max(1, min(limit, 20)))
 
     @app.get("/api/person/{pid}")
     def person(pid: int):

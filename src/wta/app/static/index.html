@@ -27,6 +27,23 @@
   header .sub { color: var(--muted); }
   header .opts { margin-left: auto; display: flex; gap: 14px; align-items: center; color: var(--muted); }
   header label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+  /* the show box: a text field with a suggestion list under it */
+  .showpick { position: relative; }
+  .showpick input { width: 250px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 26px 5px 8px; }
+  .showpick input:focus { outline: none; border-color: var(--accent); }
+  .showpick input.picked { border-color: #3fbf7f99; background: #3fbf7f14; }
+  .showpick input:disabled, .showpick .clear:disabled { opacity: .45; cursor: default; }
+  .showpick .clear { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); padding: 0 6px; border: 0; background: none;
+    color: var(--muted); font-size: 17px; line-height: 1; }
+  .showpick .clear:hover { color: var(--text); }
+  .sugg { position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; width: 340px; max-width: 90vw; list-style: none; margin: 0; padding: 4px;
+    background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px #0009; }
+  .sugg li { display: grid; grid-template-columns: 28px 1fr; gap: 9px; align-items: center; padding: 4px 6px; border-radius: 5px; cursor: pointer; color: var(--text); }
+  .sugg li.act { background: #24304a; }
+  .sugg li.none { display: block; color: var(--muted); cursor: default; }
+  .sugg img, .sugg .noposter { width: 28px; height: 42px; object-fit: cover; border-radius: 3px; background: var(--panel); }
+  .sugg .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sugg .meta { color: var(--muted); font-size: 12px; }
 
   .layout { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 0; min-height: calc(100vh - 100px); }
   @media (max-width: 960px) { .layout { grid-template-columns: 1fr; } }
@@ -105,11 +122,18 @@
 </style>
 </head>
 <body>
-<!-- Header: title, the two inference switches and the file picker -->
+<!-- Header: title, the optional show box, the two inference switches and the file picker -->
 <header>
   <h1>Who's That Actor?</h1>
   <span class="sub">Paste a TV or movie screenshot: every face gets its 5 most likely actors and their filmography.</span>
   <div class="opts">
+    <!-- Show box: type a title, pick it from the list (see "show box" in the script) -->
+    <div class="showpick" title="Optional: if you know the show or movie, pick it here and the show guess leans on it">
+      <input type="text" id="showq" placeholder="Know the show? Type it (optional)" autocomplete="off" spellcheck="false"
+        aria-label="Show or movie (optional)" role="combobox" aria-autocomplete="list" aria-controls="sugg" aria-expanded="false">
+      <button type="button" class="clear hidden" id="showclear" title="Clear the show" aria-label="Clear the show">×</button>
+      <ul class="sugg hidden" id="sugg" role="listbox"></ul>
+    </div>
     <label title="Guess the show from all faces together and re-rank each face by it"><input type="checkbox" id="optShows" checked> show context</label>
     <label title="Also use the scene classifier (sets, lighting, color grading) for the show guess"><input type="checkbox" id="optScene" checked> scene classifier</label>
     <button class="primary" id="pick">Choose image…</button>
@@ -134,7 +158,8 @@
         <li><b>Faces</b> are found with SCRFD and turned into ArcFace embeddings (InsightFace).</li>
         <li>Each face is compared with a gallery of <span id="nActors">~2,900</span> actors built from TMDb profile photos.</li>
         <li>The <b>show</b> is guessed from all faces at once (which titles they share) and from a scene classifier
-          that knows the look of 200 TV shows, then each face's list is re-ranked by that guess.</li>
+          that knows the look of 200 TV shows, then each face's list is re-ranked by that guess. If you know
+          the show, type it in the box at the top and the guess leans on it.</li>
         <li>Click a face, then an actor, to see what else they've been in.</li>
       </ol>
     </div>
@@ -201,8 +226,9 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const pct = (p) => (p >= 0.995 ? ">99" : p < 0.005 ? "<1" : Math.round(p * 100)) + "%";
 // UI state: file = the current image (a File), res = the last /api/identify response, face = index of
 // the selected face, actor = person_id of the selected actor (null if none), person = /api/person
-// responses cached by person id
-const state = { file: null, res: null, face: 0, actor: null, person: {} };
+// responses cached by person id, hint = the title picked in the show box (an /api/titles item) or
+// null, seq = number of the latest identify request (older responses are dropped)
+const state = { file: null, res: null, face: 0, actor: null, person: {}, hint: null, seq: 0 };
 
 // put the real gallery size into the "how it works" text (the ~2,900 placeholder stays if this fails)
 fetch("/api/health").then((r) => r.json()).then((h) => { $("nActors").textContent = h.actors.toLocaleString(); }).catch(() => {});
@@ -221,10 +247,135 @@ document.addEventListener("paste", (e) => {
 for (const ev of ["dragover", "dragenter"]) document.addEventListener(ev, (e) => { e.preventDefault(); $("drop").classList.add("over"); });
 for (const ev of ["dragleave", "drop"]) document.addEventListener(ev, (e) => { e.preventDefault(); $("drop").classList.remove("over"); });
 document.addEventListener("drop", (e) => { const f = e.dataTransfer?.files?.[0]; if (f && f.type.startsWith("image/")) load(f); });
-// the switches re-run the current image; the scene classifier is only used with show context on,
-// so its switch is disabled while show context is off
-$("optShows").onchange = () => { $("optScene").disabled = !$("optShows").checked; state.file && run(); };
+// the switches re-run the current image; the scene classifier and the show box are only used with
+// show context on, so they are disabled while it is off
+$("optShows").onchange = () => {
+  const off = !$("optShows").checked;
+  $("optScene").disabled = $("showq").disabled = $("showclear").disabled = off;
+  if (off) hideSugg();
+  state.file && run();
+};
 $("optScene").onchange = () => state.file && run();
+
+// ---------------------------------------------------------------- show box
+// Typing asks /api/titles for matching titles; picking one (click, or arrow keys + Enter) sets
+// state.hint and re-runs the image with it. Editing the text afterwards or clearing it drops the pick.
+// sugg: items = the suggestions shown, act = the highlighted one (-1: none), seq = number of the
+// latest suggestion request (older answers are dropped), timer = typing debounce
+const sugg = { items: [], act: -1, seq: 0, timer: 0 };
+/**
+ * Text shown in the box for a picked title.
+ * @param {Object} t - An /api/titles item.
+ * @returns {string} For example "The Walking Dead (2010)".
+ */
+const hintLabel = (t) => t.title + (t.year ? ` (${t.year})` : "");
+
+$("showq").addEventListener("input", () => {
+  const q = $("showq").value;
+  $("showclear").classList.toggle("hidden", !q);
+  // the text no longer names the picked title: drop it (this re-runs the image without it)
+  if (state.hint && q !== hintLabel(state.hint)) setHint(null);
+  clearTimeout(sugg.timer);
+  sugg.timer = setTimeout(() => suggest(q), 120);
+});
+$("showq").addEventListener("keydown", (e) => {
+  const open = !$("sugg").classList.contains("hidden") && sugg.items.length > 0;
+  if ((e.key === "ArrowDown" || e.key === "ArrowUp") && open) {
+    e.preventDefault();
+    const n = sugg.items.length;
+    sugg.act = e.key === "ArrowDown" ? (sugg.act + 1) % n : (sugg.act <= 0 ? n : sugg.act) - 1;
+    markAct();
+  } else if (e.key === "Enter" && open) {
+    e.preventDefault();
+    pick(sugg.items[Math.max(sugg.act, 0)]);
+  } else if (e.key === "Escape") {
+    hideSugg();
+  }
+});
+// list items are picked on mousedown (with preventDefault, so the box keeps focus), so closing the
+// list on blur never swallows a click
+$("showq").addEventListener("blur", hideSugg);
+$("showq").addEventListener("focus", () => { if (!state.hint && $("showq").value) suggest($("showq").value); });
+$("showclear").onclick = () => {
+  $("showq").value = "";
+  $("showclear").classList.add("hidden");
+  hideSugg();
+  if (state.hint) setHint(null);
+  $("showq").focus();
+};
+
+/**
+ * Fetch and show the titles matching what was typed (nothing for fewer than 2 letters or digits).
+ * @param {string} q - The box's text.
+ * @returns {Promise<void>}
+ */
+async function suggest(q) {
+  const seq = ++sugg.seq;
+  if (q.replace(/[^\p{L}\p{N}]/gu, "").length < 2) { hideSugg(); return; }
+  let items;
+  try { items = await (await fetch("/api/titles?q=" + encodeURIComponent(q))).json(); } catch { return; }
+  // drop the answer if a newer keystroke asked again or the box lost focus meanwhile
+  if (seq !== sugg.seq || document.activeElement !== $("showq")) return;
+  sugg.items = items;
+  sugg.act = items.length ? 0 : -1;
+  drawSugg();
+}
+
+/** Draw the suggestion list: poster, title, then year, TV/movie and how many of its actors the app knows. */
+function drawSugg() {
+  const ul = $("sugg");
+  ul.innerHTML = sugg.items.length ? sugg.items.map((t, i) => {
+    const poster = t.poster_path ? `<img src="${IMG}w92${t.poster_path}" alt="">` : `<div class="noposter"></div>`;
+    const cast = t.cast ? `${t.cast.toLocaleString()} known actor${t.cast === 1 ? "" : "s"}` : "no known actors";
+    const meta = [t.year, t.media_type === "tv" ? "TV" : "movie", cast].filter(Boolean).join(" · ");
+    return `<li role="option" data-i="${i}">${poster}<div style="min-width:0"><div class="nm">${esc(t.title)}</div>
+      <div class="meta">${meta}</div></div></li>`;
+  }).join("") : `<li class="none">No show or movie by that name among the titles the app knows.</li>`;
+  ul.querySelectorAll("li[data-i]").forEach((li) => {
+    li.onmousedown = (e) => { e.preventDefault(); pick(sugg.items[+li.dataset.i]); };
+    li.onmouseenter = () => { sugg.act = +li.dataset.i; markAct(); };
+  });
+  markAct();
+  ul.classList.remove("hidden");
+  $("showq").setAttribute("aria-expanded", "true");
+}
+
+/** Highlight the suggestion at sugg.act. */
+function markAct() {
+  $("sugg").querySelectorAll("li[data-i]").forEach((li) => {
+    const on = +li.dataset.i === sugg.act;
+    li.classList.toggle("act", on);
+    li.setAttribute("aria-selected", on);
+  });
+}
+
+/** Close the suggestion list and drop any suggestion request still on its way. */
+function hideSugg() {
+  sugg.seq++;
+  $("sugg").classList.add("hidden");
+  $("showq").setAttribute("aria-expanded", "false");
+}
+
+/**
+ * Pick a suggested title: show it in the box and re-run the image with it.
+ * @param {Object} t - An /api/titles item.
+ */
+function pick(t) {
+  $("showq").value = hintLabel(t);
+  $("showclear").classList.remove("hidden");
+  hideSugg();
+  setHint(t);
+}
+
+/**
+ * Set or drop the picked title, mark the box, and re-run the current image if show context is on.
+ * @param {Object|null} t - An /api/titles item, or null for none.
+ */
+function setHint(t) {
+  state.hint = t;
+  $("showq").classList.toggle("picked", !!t);
+  if (state.file && $("optShows").checked) run();
+}
 // example buttons: download the TMDb still in the browser and load it as if it were the user's file
 document.querySelectorAll(".examples button").forEach((b) => (b.onclick = async (e) => {
   e.stopPropagation();
@@ -251,28 +402,35 @@ function load(file) {
 }
 
 /**
- * Send the current image and the two switches to /api/identify, then render the response.
- * On failure the error (the server's "detail" message if it sent one) goes to the status line.
+ * Send the current image, the two switches and the picked show to /api/identify, then render the
+ * response. On failure the error (the server's "detail" message if it sent one) goes to the status
+ * line. If another run starts before this one's response arrives, this one's response is dropped.
  * @returns {Promise<void>}
  */
 async function run() {
-  // multipart form: the image plus the two switches as 0/1
+  const seq = ++state.seq;
+  // multipart form: the image, the two switches as 0/1, and the picked title's key if any
   const fd = new FormData();
   fd.append("image", state.file);
   fd.append("shows", $("optShows").checked ? 1 : 0);
   fd.append("scene", $("optScene").checked ? 1 : 0);
+  if (state.hint && $("optShows").checked) fd.append("title", state.hint.key);
   // show progress and remove the previous result's boxes while waiting
   setStatus('<span class="spinner"></span>Finding faces and matching…');
   clearBoxes();
   // a non-2xx response is turned into an error with FastAPI's {"detail": ...} message
+  let res;
   try {
     const r = await fetch("/api/identify", { method: "POST", body: fd });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
-    state.res = await r.json();
+    res = await r.json();
   } catch (err) {
-    setStatus("Couldn't process that image: " + esc(err.message), true);
+    if (seq === state.seq) setStatus("Couldn't process that image: " + esc(err.message), true);
     return;
   }
+  // a newer run (a switch or the show changed meanwhile) will draw its own result
+  if (seq !== state.seq) return;
+  state.res = res;
   // the face thumbnails are cut from the displayed image, so wait until it has finished loading
   if (!$("img").complete) await new Promise((ok) => ($("img").onload = ok));
   // start with the first face (the server sorts them largest first) and no actor selected
@@ -341,20 +499,25 @@ function renderTitles() {
   const sec = $("titlesec");
   if (!res.titles.length) { sec.classList.add("hidden"); return; }
   sec.classList.remove("hidden");
+  const hint = res.hint;
   $("titles").innerHTML = res.titles.map((t, i) => {
     const poster = t.poster_path ? `<img src="${IMG}w92${t.poster_path}" alt="">` : `<div class="noposter"></div>`;
     const who = Object.entries(t.support).map(([fi, nm]) => `face ${+fi + 1}: ${esc(nm)}`).join(" · ");
+    // the title the user picked is marked, followed by the faces that support it (or TV/movie)
+    const why = [hint && t.key === hint.key ? "your pick" : "", who || (t.media_type === "tv" ? "TV" : "movie")].filter(Boolean).join(" · ");
     const url = `https://www.themoviedb.org/${t.media_type}/${t.id}`;
     return `<div class="title ${i === 0 ? "first" : ""}">${poster}<div><div class="name"><a href="${url}" target="_blank" rel="noopener">${esc(t.title)}</a>
-      ${t.year ? `<span class="why">(${t.year})</span>` : ""}</div><div class="why">${who || (t.media_type === "tv" ? "TV" : "movie")}</div></div>
+      ${t.year ? `<span class="why">(${t.year})</span>` : ""}</div><div class="why">${why}</div></div>
       <div class="p">${pct(t.prob)}</div></div>`;
   }).join("") + `<div class="note">${pct(res.p_other)} none of these / can't tell</div>`;
-  // the note: the classifier's own top 3, then whether each face's list below uses the title guess.
-  // Plain text (textContent), so titles need no HTML escaping.
+  // the note: whether the faces overruled the picked title, the classifier's own top 3, then whether
+  // each face's list below uses the title guess. Plain text (textContent), so titles need no escaping.
+  const overruled = hint && !res.titles.some((t) => t.key === hint.key)
+    ? `You picked ${hint.title}, but the faces fit another title's cast much better. ` : "";
   const sc = res.scene.length ? "Scene classifier alone: " + res.scene.map((s) => `${s.title} ${pct(s.prob)}`).join(", ") + ". " : "";
   const rr = res.reranked ? "Each face's matches below are re-ranked by this guess." :
     res.faces.length ? "Only one face and no scene evidence, so its matches aren't re-ranked." : "";
-  $("scenenote").textContent = sc + rr;
+  $("scenenote").textContent = overruled + sc + rr;
 }
 
 /**

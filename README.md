@@ -99,7 +99,10 @@ uv run pytest
 or click one of the example TMDb stills. Each face gets a box and its top 5 actors (with TMDb photos);
 the likely show is listed with the faces that support it, and clicking an actor shows their
 filmography (from the gallery's TMDb credits, the likely show highlighted). Two switches turn off
-the show context and the scene classifier. Everything runs in one FastAPI process with a single
+the show context and the scene classifier. If you know the show, type it in the box at the top and
+pick it from the list: it gets 99% of the title prior (`shows.hinted_prior`), so it settles ambiguous
+frames and re-ranks even a single face toward its cast, while faces that clearly share a different
+title still overrule it. Everything runs in one FastAPI process with a single
 static page (`src/wta/app/`): no TMDb key is needed at runtime, and nothing uploaded is stored.
 About 0.7 s per screenshot on the RTX 5060 Ti, a few seconds on a CPU.
 

@@ -10,7 +10,7 @@ import json
 import numpy as np
 
 from wta.match import FaceResult, Gallery
-from wta.shows import ShowIndex, infer_shows, scene_evidence
+from wta.shows import ShowIndex, hinted_prior, infer_shows, scene_evidence
 
 N = 60  # gallery size; ids 1..N, rows 0..N-1
 
@@ -199,6 +199,30 @@ def test_confident_scene_cannot_veto_two_faces(tmp_path):
     inf = infer_shows([_face(g, {1: 0.7}), _face(g, {2: 0.7})], idx,
                       scene=scene_evidence(idx, _scene({"tv:99": 0.99}), SCENE_KEYS, alpha=0.5))
     assert inf.titles[0].key == "tv:1" and inf.titles[0].prob > 0.5
+
+
+def test_named_title_decides_an_ambiguous_face(tmp_path):
+    """A title the user names wins and re-ranks even a single face toward its cast."""
+    g = _gallery(tmp_path, _base_credits())
+    idx = ShowIndex(g)
+    log_prior, p_other = hinted_prior(idx, "tv:1")
+    assert np.isclose(np.exp(log_prior).sum(), 1.0) and p_other < 0.01
+    face = _face(g, {3: 0.34, 2: 0.32})  # actor 3 (Movie Five) slightly ahead of actor 2 (Show One)
+    inf = infer_shows([face], idx, log_prior=log_prior, p_other=p_other, min_faces=1)
+    assert inf.reranked
+    assert inf.titles[0].key == "tv:1" and inf.titles[0].prob > 0.9
+    assert face.matches[0].person_id == 2
+
+
+def test_named_title_cannot_override_clear_faces(tmp_path):
+    """Two faces that clearly share a show outweigh a different title named by the user."""
+    g = _gallery(tmp_path, _base_credits())
+    idx = ShowIndex(g)
+    log_prior, p_other = hinted_prior(idx, "movie:5")  # neither actor 1 nor 2 is in Movie Five
+    faces = [_face(g, {1: 0.7}), _face(g, {2: 0.7})]
+    inf = infer_shows(faces, idx, log_prior=log_prior, p_other=p_other, min_faces=1)
+    assert inf.titles[0].key == "tv:1" and inf.titles[0].prob > 0.5
+    assert faces[0].matches[0].person_id == 1 and faces[1].matches[0].person_id == 2
 
 
 def test_weak_faces_carry_little_evidence(tmp_path):
