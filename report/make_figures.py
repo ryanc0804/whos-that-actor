@@ -99,7 +99,7 @@ def alpha_sweep():
     a.axhline(s["results"]["test"]["faces"]["top1"], color=INK2, lw=1, ls="--")
     a.text(0.02, s["results"]["test"]["faces"]["top1"] + 0.015, "faces only", color=INK2, fontsize=8)
     a.set(xlabel="scene weight α", title="Right show first (test)")
-    pct_axis(a, 0.3, 0.7)
+    pct_axis(a, 0.5, 0.85)
     # right: confident and wrong on unseen shows vs alpha
     b.plot(al, list(s["alpha_sweep_unseen_test_confident_wrong"].values()), color=ORANGE, marker="o")
     b.set(xlabel="scene weight α", title="Confident (≥50%) and wrong (unseen shows)")
@@ -129,7 +129,7 @@ def threshold_curve():
     ax.text(0.305, 0.06, "τ = 0.30", color=INK2, fontsize=8)
     ax.set(xlabel="unknown threshold τ (cosine)", title="TMDb stills, test faces")
     pct_axis(ax)
-    ax.legend(loc="center right", fontsize=8)
+    ax.legend(loc="lower left", bbox_to_anchor=(0, 0.14), fontsize=8)
     fig.tight_layout()
     fig.savefig(OUT / "threshold.pdf")
 

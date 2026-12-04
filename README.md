@@ -33,12 +33,12 @@ uv run pytest                              # unit tests (no data needed)
 ## Data and trained models
 
 Datasets are not included: they are TMDb images, and the code downloads and rebuilds them. To run the
-system without rebuilding, download the prebuilt files, `wta-data.zip` (about 360 MB, from the link given
+system without rebuilding, download the prebuilt files, `wta-data.zip` (about 450 MB, from the link given
 with the submission), and unzip it in the repository root:
 
 ```
-data/gallery/gallery.npz        2,867 actor templates + photo embeddings (27 MB)
-data/gallery/people.json        their names, TMDb photos and credits (30 MB)
+data/gallery/gallery.npz        17,743 actor templates + photo embeddings (122 MB)
+data/gallery/people.json        their names, TMDb photos and credits (129 MB)
 data/scene/model/model.onnx     scene -> show classifier, RegNetY-16GF (325 MB)
 data/scene/model/classes.json   its 200 shows, softmax temperature and preprocessing
 ```
@@ -46,7 +46,7 @@ data/scene/model/classes.json   its 200 shows, softmax temperature and preproces
 To rebuild everything from TMDb instead (token in `.env`; times on a desktop with an RTX 5060 Ti):
 
 ```bash
-uv run wta gallery --popular 2000 --tv 50       # actor gallery (~75 min on a laptop CPU)
+uv run wta gallery --popular 2000 --tv 1000 --movies 1000   # actor gallery, 17,743 actors (resumable)
 uv run wta scene-data                            # 33,089 stills/backdrops of 230 shows, split by episode
 uv sync --extra gpu --extra train
 uv run wta scene-train --arch regnet_y_16gf --epochs 10 --batch 16 --lr 5e-5 --mix 0.5 --min-scale 0.3
@@ -102,16 +102,16 @@ filmography (from the gallery's TMDb credits, the likely show highlighted). Two 
 the show context and the scene classifier. If you know the show, type it in the box at the top and
 pick it from the list: it gets 99% of the title prior (`shows.hinted_prior`), so it settles ambiguous
 frames and re-ranks even a single face toward its cast, while faces that clearly share a different
-title still overrule it. On the test stills (2,867 actors), naming the true show raises credited top
-matches from 41.1% (inferred show) to 43.5% and the precision of named faces from 96.0% to 98.1%
-(report, "Naming the show"). Everything runs in one FastAPI process with a single
+title still overrule it. On the test stills, naming the true show raises credited top matches from
+69.3% (inferred show) to 70.6% and the precision of named faces from 97.0% to 97.6% (report,
+"Naming the show"). Everything runs in one FastAPI process with a single
 static page (`src/wta/app/`): no TMDb key is needed at runtime, and nothing uploaded is stored.
 About 0.7 s per screenshot on the RTX 5060 Ti, a few seconds on a CPU.
 
 Deploying to Hugging Face Spaces (Docker; free CPU hardware is enough):
 
 ```bash
-uv run wta bundle                          # -> build/space/ (~380 MB: code, gallery, scene model, Dockerfile)
+uv run wta bundle                          # -> build/space/ (~580 MB: code, gallery, scene model, Dockerfile)
 docker build -t wta build/space && docker run -p 7860:7860 wta    # optional local test
 uvx --from huggingface_hub hf auth login
 uvx --from huggingface_hub hf repo create <user>/whos-that-actor --repo-type space --space-sdk docker
@@ -168,16 +168,11 @@ aren't biased toward the model's answers.
 
 - [x] 1. Face detection + embeddings (pretrained InsightFace)
 - [x] 2. Actor matching: gallery templates, top-k, unknown threshold (0.30, tuned by `wta eval`, see below).
-      Current gallery: 2,867 actors / 10,683 photos (`--popular 2000 --tv 50`, ~75 min on a
-      laptop CPU). TMDb photos are clean: the median photo-to-rest similarity is 0.78, and only
-      3 photos were dropped as a different person. On the No Way Home cast poster, 11/12 faces
-      are named correctly. The miss is a 27 px face (probably Jamie Foxx, who isn't in the gallery)
-      and is correctly flagged unknown.
-      Gallery-size ablation (report, "Gallery coverage"): `--popular 2000 --tv 250` gives 6,138
-      actors / 18,361 photos and covers the top-10 cast of all 200 scene-dataset shows (47% before).
-      On TV stills at the same 0.30 threshold, faces accepted rise from 36.8% to 60.1% and
-      precision from 94.7% to 97.5%. The report's other results and `wta-data.zip` use the
-      2,867-actor gallery.
+      Current gallery: 17,743 actors / 41,803 photos (`--popular 2000 --tv 1000 --movies 1000`):
+      the 2,000 most popular people on TMDb, the 25 most frequent cast members of each of the 1,000
+      most-voted English-language TV shows and the 12 top-billed of each of the 1,000 most-voted
+      movies. Of the 19,317 people selected, 1,574 had no usable face photo; 39 photos were dropped
+      as a different person. All results below and `wta-data.zip` use this gallery.
 - [ ] Hand-labeled screenshot test set: ~200–300 faces from 10–15 shows. The labeling tool and its
       evaluation (`wta eval testset`: top-1/top-5 with and without show context, unknown rejection,
       accuracy per difficulty tag) are done; the labels aren't. Until then the two automatic test
@@ -206,12 +201,11 @@ aren't biased toward the model's answers.
 - [x] 4. Show inference from multiple faces (`shows.py`; model in its docstring). Each face's
       match scores become a distribution over actors; each title is scored by how well its cast
       (weighted by episode share) explains every face at once, then each face is re-ranked by
-      averaging over titles. Self/voice credits and unreleased titles are ignored. On 144 TMDb
-      episode stills from 12 shows (6 not in the gallery's seed casts), with 2+ faces the right
-      show is top-1 in 50/62 and top-3 in 57/62; guesses at ≥50% are right 30/31 (the miss:
-      Big Bang Theory → Roseanne, where both recognized actors starred in both). One face alone
-      is never confident (correct: actors have dozens of credits). The temperature, out score and ρ
-      are still first guesses (the title prior is tuned in step 5); tune them on the labeled test set.
+      averaging over titles. Self/voice credits and unreleased titles are ignored. One face alone
+      is rarely confident (correct: actors have dozens of credits); with 2+ faces the faces alone
+      rank the right show first on 76.8% of test frames (results in step 5). The temperature, out
+      score and ρ are still first guesses (the title prior is tuned in step 5); tune them on the
+      labeled test set.
 - [x] 5. Combine scene + multi-face evidence, re-rank by cast (`shows.py`, `wta show-eval`; model in
       the `shows.py` docstring). The classifier's calibrated P(show) becomes a likelihood ratio
       p_s / q_s (q_s: how often the show was in its training data, 16–247 frames) mixed with 1 at
@@ -224,28 +218,28 @@ aren't biased toward the model's answers.
 
       | | faces only | scene only | **both** |
       |---|---|---|---|
-      | test, all frames | 35.5% | 35.9% | **61.0%** |
-      | test, 1 face (1,330) | 23.0% | 30.5% | **54.6%** |
-      | test, 2+ faces (1,994) | 45.6% | 40.1% | **67.1%** |
-      | unseen shows | 18.6% | 0% | **18.9%** |
+      | test, all frames | 62.1% | 35.6% | **79.5%** |
+      | test, 1 face (1,330) | 44.7% | 30.3% | **71.1%** |
+      | test, 2+ faces (1,994) | 76.8% | 39.4% | **87.7%** |
+      | unseen shows | **62.7%** | 0% | 62.4% |
 
-      Guesses at ≥50%: on test, 42% of frames (right 96.8%) vs 22% with faces only (right 87.8%). On
-      unseen shows the scene adds a few confident mistakes (4.3% of frames vs 3.0%). The scene alone
-      (35.9%) is below the classifier's own top-1 (46.4%) because it can't rule out the 68,790 titles
-      it wasn't trained on, and popular ones outrank it when no face helps.
+      Guesses at ≥50%: on test, 68% of frames (right 96.3%) vs 47% with faces only (right 91.0%). On
+      unseen shows the scene can't help and adds a few confident mistakes (5.1% of frames vs 4.1%).
+      The scene alone (35.6%) is below the classifier's own top-1 (46.4%) because it can't rule out
+      the 151,058 titles it wasn't trained on, and popular ones outrank it when no face helps.
 
-      Title prior (`wta show-eval --tune-prior`, same protocol): PRIOR_POWER = 1 is best of 0.5–3.
-      P_OTHER (prior of "none of these titles") can't be tuned here: every evaluation frame is from a
-      title in the index, so the log-likelihood keeps improving as it falls (0.5: −4.82, 0.1: −4.33,
-      0.02: −4.25). It is set to 0.1 instead of the first guess 0.5, which makes guesses less
-      timid (test: 42% of frames at ≥50%, up from 37%) at the cost of more confident mistakes on
-      unseen shows (4.3% vs 2.7% of frames); top-1 doesn't change. Caveats: these are TMDb stills,
-      the classifier's own domain, so re-check α and P_OTHER on real screenshots. Probabilities stay
-      conservative when the faces don't help (a Bear still with an unrecognized face: scene 93% →
-      The Bear ranked first, at 17%).
+      Title prior (`wta show-eval --tune-prior`, same protocol): the log-likelihood is nearly flat
+      between PRIOR_POWER = 1 and 1.5 (−1.80 and −1.77 at P_OTHER = 0.02) and much worse at 0.5, 2
+      and 3. PRIOR_POWER = 1 is kept because it ranks the right title first more often (test: 79.5%
+      vs 77.2%). P_OTHER (prior of "none of these titles") can't be tuned here: every evaluation
+      frame is from a title in the index, so the log-likelihood keeps improving as it falls (at
+      PRIOR_POWER = 1: 0.5: −2.17, 0.1: −1.85, 0.02: −1.80). It is set to 0.1 because smaller values
+      make guesses overconfident: at the log-likelihood optimum (1.5 / 0.02), 9.7% of unseen-show
+      frames get a wrong guess of ≥50% instead of 5.1%. Caveat: these are TMDb stills, the
+      classifier's own domain, so re-check α and P_OTHER on real screenshots.
 - [x] 6. Web app: FastAPI + one static page instead of React/Vite (one process, no Node build;
       see [Web app](#web-app)), packaged for Hugging Face Spaces with Docker (`wta bundle`, `deploy/`).
-      The image builds and runs locally (CPU only, ~0.5 s per screenshot); uploading it to a Space
+      The image builds and runs locally (CPU only, ~0.25 s per screenshot on a desktop CPU); uploading it to a Space
       needs your Hugging Face account.
 - [ ] 7. (optional) Fine-tune ArcFace on TV-style faces: not done. The evaluation below suggests
       the bigger wins are elsewhere (small and blurred faces fall below the threshold before they're
@@ -258,51 +252,56 @@ aren't biased toward the model's answers.
 `uv run wta eval` (details in the `evaluate.py` docstring; results in `data/eval/eval.json`, failure
 sheets `data/eval/failures_*.jpg`). Hand labels take hours, so two test sets are built from TMDb.
 
-**Held-out photos** (exact labels): 771 gallery actors, each with a TMDb profile photo that wasn't used
-for their template (29 copies of template photos dropped), and 500 cast members of the scene dataset's
-shows who aren't in the gallery. Top-1 and top-5 are 100%: same-domain portraits are easy (right
-matches average 0.76 cosine, the best match of someone not in the gallery 0.24). The threshold 0.30
-lets through 5% of the outsiders (0.335 for 1%) while accepting 99.7% of the insiders. Degrading the
-aligned face one problem at a time shows what screenshots cost:
+**Held-out photos** (exact labels): 760 gallery actors, each with a TMDb profile photo that wasn't used
+for their template (40 copies of template photos dropped), and 500 cast members of the scene dataset's
+shows who aren't in the gallery. Top-1 and top-5 are 99.9% (one photo goes to a look-alike):
+same-domain portraits are easy (right matches average 0.76 cosine, the best match of someone not in
+the gallery 0.28). With 17,743 actors an outsider often has a look-alike in the gallery: the threshold
+0.30 lets through 24% of the outsiders' portraits (0.342 for 5%, 0.378 for 1%, which still accept 99.9%
+and 99.7% of the insiders). Degrading the aligned face one problem at a time shows what screenshots
+cost:
 
 | degradation | mild | | strong | | strongest | |
 |---|---|---|---|---|---|---|
 | | top-1 | accepted & right | top-1 | accepted & right | top-1 | accepted & right |
-| resolution (face side, px) | 32: 99.4% | 99.0% | 24: 97.8% | 95.5% | 16: 78.1% | 56.8% |
-| Gaussian blur (σ at 112 px) | 2: 99.5% | 99.2% | 3: 97.5% | 95.2% | 4: 88.7% | 74.7% |
-| JPEG quality | 20: 99.7% | 99.4% | 10: 99.2% | 98.4% | 5: 94.3% | 87.8% |
-| darkness (×0.2 / 0.1 + noise) | 0.2: 99.9% | 99.6% | 0.1: 99.4% | 99.2% | | |
+| resolution (face side, px) | 32: 99.3% | 99.0% | 24: 97.5% | 96.6% | 16: 67.6% | 52.4% |
+| Gaussian blur (σ at 112 px) | 2: 99.9% | 99.7% | 3: 96.8% | 95.3% | 4: 82.8% | 74.6% |
+| JPEG quality | 20: 99.7% | 99.6% | 10: 99.6% | 99.3% | 5: 92.8% | 87.0% |
+| darkness (×0.2 / 0.1 + noise) | 0.2: 99.9% | 99.9% | 0.1: 99.7% | 99.6% | | |
 
 Resolution and blur matter, darkness hardly does, and the right actor usually stays in the top 5
-(88% at 16 px) after it has fallen below the threshold.
+(82% at 16 px) after it has fallen below the threshold.
 
 **TMDb episode stills** (val / test / unseen frames of the scene dataset, 448 px wide; 7,267 test
 faces): the faces aren't labeled, but each episode's credits are known. A match to someone credited in
-that episode is almost surely right (a random wrong match lands there 0.2% of the time), so that rate
-estimates precision. It errs low when the right actor is uncredited (extras, missing guest credits).
+that episode is almost surely right (a random wrong match lands there less than 0.1% of the time), so
+that rate estimates precision. It errs low when the right actor is uncredited (extras, missing guest
+credits).
 
 | threshold | test precision | test faces accepted | unseen shows precision |
 |---|---|---|---|
-| none (top-1 of every face) | 37.9% | 100% | 25.7% |
-| 0.285 (90% on val) | 91.0% | 38.9% | 83.1% |
-| **0.30 (app default)** | 94.7% | 36.8% | 89.6% |
-| 0.305 (95% on val) | 95.5% | 36.3% | 92.8% |
-| 0.34 | 98.8% | 33.4% | 97.7% |
+| none (top-1 of every face) | 64.9% | 100% | 63.8% |
+| 0.27 (90% on val) | 90.1% | 70.5% | 91.8% |
+| 0.29 (95% on val) | 94.5% | 66.0% | 94.4% |
+| **0.30 (app default)** | **95.9%** | **64.3%** | **96.0%** |
+| 0.34 | 98.3% | 59.5% | 98.2% |
 
-Only 38% of faces have a credited top match at all: many are extras, background faces or actors outside
-the gallery, which is what the threshold is for. Failure analysis (test faces, at 0.285, the
-threshold with 90% precision on val):
+65% of faces have a credited top match at all: the rest are mostly extras, background faces, faces
+too small to match or actors outside the gallery, which is what the threshold is for. Failure analysis
+(test faces, at 0.27, the threshold with 90% precision on val):
 
-- **Size** is the main factor. Accepted: 10% of faces under 20 px, 42% at 28–40 px, 58% at 80+ px;
-  precision of what's accepted stays 87–93% at every size, so the threshold adapts.
-- **Blur** (Laplacian variance, quartiles): 14% accepted in the blurriest quarter vs 53% in the
-  sharpest. **Brightness**: 30% in the darkest quarter vs 44% in the brightest.
-- **Pose** (nose offset from the landmarks) matters less than expected: 40% accepted when frontal,
-  34% near profile, same precision.
+- **Size** is the main factor. Accepted: 25% of faces under 20 px, 78% at 28–40 px, 92% at 80+ px.
+  Precision of what's accepted is 91–95% from 28 px up but 83% at 20–28 px and 70% under 20 px: with
+  17,743 actors a tiny face more often finds a look-alike above the threshold.
+- **Blur** (Laplacian variance, quartiles): 32% accepted in the blurriest quarter (73% precision) vs
+  89% in the sharpest (95%). **Brightness**: 59% in the darkest quarter vs 76% in the brightest.
+- **Pose** (nose offset from the landmarks) matters less than expected: 70% accepted when frontal,
+  65% near profile, nearly the same precision (90% and 89%).
 - **Confident errors** (accepted, not credited; sheet in `data/eval/failures_frames.jpg`) sit just
-  above the threshold (most at 0.29–0.35), are mostly small, side-on, dark or blurred, and go to a
-  same-looking actor; some are probably right but uncredited. No "hub" actor attracts them: the ten
-  most frequent wrong matches account for 9% of confident errors, with at most 4 each.
+  above the threshold (half below 0.29, three quarters below 0.31), are mostly small, side-on, dark or
+  blurred, and go to a same-looking actor; some are probably right but uncredited. No "hub" actor
+  attracts them: the ten most frequent wrong matches account for 4% of confident errors, with at most
+  3 each.
 - **Show context** (faces + scene re-ranking, the app's default) raises the credited top-1 rate from
-  37.9% to 40.9%, most for faces under 20 px (12.9% → 18.6%). This is an upper bound: re-ranking
+  64.9% to 69.3%, most for faces under 20 px (20.8% → 29.8%). This is an upper bound: re-ranking
   favors the show's cast, so a wrong co-star counts as right.
