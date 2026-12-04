@@ -165,8 +165,10 @@ A single face is therefore re-ranked whenever the scene classifier is used.
 A FastAPI server with one static page runs the whole pipeline: the user pastes, drops or uploads a
 screenshot; each face gets a box and its top 5 actors with photos and probabilities; the likely titles
 are listed with the faces that support them; and clicking an actor shows their filmography with the
-likely title highlighted. Filmographies come from the gallery's stored credits and photos from TMDb's
-image CDN, so no API key is needed at runtime, and uploads are not stored. The proposal planned a
+likely title highlighted. A user who knows the show can name it in a search box; the named title then
+gets 99\% of the title prior, so it settles ambiguous frames and re-ranks even a single face, while faces
+that clearly share another title still overrule it. Filmographies come from the gallery's stored credits
+and photos from TMDb's image CDN, so no API key is needed at runtime, and uploads are not stored. The proposal planned a
 React front end; one static page turned out to be enough and keeps the deployment to a single Python
 process. The code, gallery (27\,MB), credits (30\,MB) and scene model (311\,MB) are packaged as a Docker
 image for Hugging Face Spaces, which processes a screenshot in about 0.5\,s on a CPU.
@@ -355,6 +357,39 @@ that get a wrong guess of at least 50\% (right). Dotted line: the chosen $\alpha
 37.9\% to 40.9\%, and from 12.9\% to 18.6\% for faces under 20 pixels, where the face alone is least
 reliable. This is an upper bound on the gain, since re-ranking favors the show's cast and a wrong co-star
 still counts as credited.
+
+\paragraph{Naming the show.} Naming each test still's true show in the app's search box measures how much
+better the faces would be if the show were always inferred correctly (Table~\ref{tab:hint}). It adds 2.4
+points to the inferred show's 41.1\% of credited top matches\footnote{Re-run on the same frames, these
+numbers differ from the evaluation above by up to 0.2 points (41.1\% vs.\ 40.9\%). The earlier code gives
+the same numbers on the current files, so a cached input changed in between, not the method.}, most for
+faces under 20 pixels, and raises the credit precision of named faces from 96.0\% to 98.1\%. The gain comes
+from the 35\% of test faces whose show is inferred wrongly: there, 92.5\% of named faces are credited
+instead of 76.0\%. No face lost a credited top match (403 gained one). The remaining errors are mostly
+actors outside the gallery and faces too small to match, which naming the show cannot fix.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lccc}
+\toprule
+TV stills (test) & Faces only & Inferred show & Named show \\
+\midrule
+Credited top match, all faces & 37.9\% & 41.1\% & 43.5\% \\
+\quad faces under 20 px & 12.9\% & 19.2\% & 23.2\% \\
+\quad faces of 80 px or more & 55.1\% & 56.1\% & 58.4\% \\
+\quad frames where the inferred show is wrong & 12.3\% & 13.2\% & 18.5\% \\
+Credited top match, unseen shows & 25.7\% & 27.2\% & 29.8\% \\
+Faces named & 36.8\% & 38.7\% & 39.8\% \\
+Credit precision of named faces & 94.6\% & 96.0\% & 98.1\% \\
+\quad frames where the inferred show is wrong & 74.7\% & 76.0\% & 92.5\% \\
+\bottomrule
+\end{tabular}
+\caption{Naming the show (2,867 actors, 7,267 test faces). Faces only: named if the best similarity is
+at least $\tau = 0.30$. Inferred show: re-ranked by the title posterior (the app's default), named if the
+best actor is more likely than ``not in the gallery''. Named show: the true show gets 99\% of the prior.}
+\label{tab:hint}
+\end{table}
 
 \paragraph{Gallery coverage.} The matcher can only name actors who are in the gallery, and how the gallery
 was chosen turned out to be its main limitation. TMDb's list of popular people follows who is trending,
